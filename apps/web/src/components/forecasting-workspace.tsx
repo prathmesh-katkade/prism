@@ -128,6 +128,7 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
         <div><dt>Frequency</dt><dd>{forecastResult.frequency}</dd></div>
         <div><dt>MAE (holdout)</dt><dd>{forecastResult.metrics.mae !== null && forecastResult.metrics.mae !== undefined ? forecastResult.metrics.mae.toFixed(3) : "—"}</dd></div>
         <div><dt>RMSE (holdout)</dt><dd>{forecastResult.metrics.rmse !== null && forecastResult.metrics.rmse !== undefined ? forecastResult.metrics.rmse.toFixed(3) : "—"}</dd></div>
+        {forecastResult.metrics.beats_naive !== null && forecastResult.metrics.beats_naive !== undefined ? <div><dt>vs. {forecastResult.metrics.naive_method || "naive baseline"}</dt><dd><span className={`health-pill ${forecastResult.metrics.beats_naive ? "good" : "risk"}`}>{forecastResult.metrics.beats_naive ? "Beats it" : "Does not beat it"}</span> <small>(naive RMSE {forecastResult.metrics.naive_rmse?.toFixed(3)})</small></dd></div> : null}
         <div><dt>Revision</dt><dd>{forecastResult.provenance.dataset_revision}</dd></div>
         <div><dt>Source</dt><dd><code>{forecastResult.provenance.source_fingerprint.slice(0, 12)}…</code></dd></div>
       </dl> : mode === "decompose" && decompositionResult ? <dl className="inspector-data">

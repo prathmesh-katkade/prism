@@ -1623,6 +1623,11 @@ export interface ForecastMetrics {
   mape?: number;
   holdout_points?: number;
   note?: string;
+  naive_method?: string;
+  naive_mae?: number;
+  naive_rmse?: number;
+  naive_mape?: number;
+  beats_naive?: boolean;
 }
 
 export interface ForecastPoint {

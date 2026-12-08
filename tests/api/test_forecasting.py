@@ -5,6 +5,7 @@ import io
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from prism_api.forecasting import _naive_baseline
 from prism_api.main import create_app
 
 from modules import forecasting as legacy_forecasting
@@ -133,6 +134,39 @@ def test_forecast_includes_holdout_metrics_when_enough_history_remains() -> None
     assert metrics["holdout_points"] > 0
     assert metrics["mae"] is not None
     assert metrics["rmse"] is not None
+
+
+def test_forecast_metrics_report_a_naive_baseline_the_trending_model_should_beat() -> None:
+    # FORECAST_VALUES is a clean, strong linear trend (10, 12, ..., 28) -- a model that
+    # actually captures the trend should clearly beat "just repeat the last value",
+    # which is what a naive baseline does here (non-seasonal: only 10 points, below the
+    # 2*7=14 needed for weekly seasonality).
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3})
+    metrics = response.json()["metrics"]
+    assert metrics["naive_method"] == "naive (repeats the last observed value)"
+    assert metrics["naive_mae"] is not None
+    assert metrics["naive_rmse"] is not None
+    assert metrics["beats_naive"] is True
+    assert response.json()["warnings"] == []  # no "didn't beat naive" warning when it did
+
+
+def test_naive_baseline_repeats_the_last_value_when_not_seasonal() -> None:
+    train = pd.Series([1.0, 2.0, 3.0, 4.0, 5.0])
+    predicted, method = _naive_baseline(train, periods=3, freq="D")
+    assert list(predicted) == [5.0, 5.0, 5.0]
+    assert "naive" in method and "seasonal" not in method
+
+
+def test_naive_baseline_repeats_the_prior_cycle_when_seasonal() -> None:
+    # Weekly frequency ("D" with 7+ points) -> seasonal_periods=7; the naive forecast for
+    # the next 3 days should be the same weekday's value from exactly one week ago, not a
+    # flat repeat of the single last value.
+    train = pd.Series([float(i) for i in range(14)])  # 0..13, two full weeks
+    predicted, method = _naive_baseline(train, periods=3, freq="D")
+    assert list(predicted) == [7.0, 8.0, 9.0]  # train[7:10], one cycle (7 days) before the forecast window
+    assert "seasonal naive" in method
 
 
 def test_forecast_omits_metrics_gracefully_when_history_is_too_short_for_a_holdout() -> None:

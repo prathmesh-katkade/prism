@@ -87,6 +87,33 @@ describe("Forecasting workspace", () => {
     expect(screen.getByRole("img", { name: "Forecast chart: 2 observed points and 3 forecast points" })).toBeInTheDocument();
   });
 
+  it("shows whether the model beat a naive baseline on its own holdout, in both directions", async () => {
+    const beatsNaiveResult = { ...forecastResult, metrics: { ...forecastResult.metrics, naive_method: "naive (repeats the last observed value)", naive_mae: 3.0, naive_rmse: 3.5, naive_mape: null, beats_naive: true } };
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(profile);
+      if (path.endsWith("/forecast")) return json(beatsNaiveResult);
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("vs. naive (repeats the last observed value)")).toBeInTheDocument());
+    expect(screen.getByText("Beats it")).toBeInTheDocument();
+  });
+
+  it("flags when the model does not beat its own naive baseline", async () => {
+    const losesToNaiveResult = { ...forecastResult, metrics: { ...forecastResult.metrics, naive_method: "naive (repeats the last observed value)", naive_mae: 0.5, naive_rmse: 0.6, naive_mape: null, beats_naive: false } };
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(profile);
+      if (path.endsWith("/forecast")) return json(losesToNaiveResult);
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("Does not beat it")).toBeInTheDocument());
+  });
+
   it("shows the error state with a retry control, never an indefinite loading spinner, when the initial load fails", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
     render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);

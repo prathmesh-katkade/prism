@@ -1204,6 +1204,14 @@ class ForecastMetrics(ContractModel):
     mape: Optional[float] = None
     holdout_points: int = Field(default=0, ge=0)
     note: str = ""
+    # A model's own holdout error means nothing on its own — only whether it beats
+    # the trivial "nothing changes" baseline says the model earned its complexity.
+    # Computed over the exact same holdout window and actuals as mae/rmse/mape above.
+    naive_method: str = ""
+    naive_mae: Optional[float] = None
+    naive_rmse: Optional[float] = None
+    naive_mape: Optional[float] = None
+    beats_naive: Optional[bool] = None
 
 
 class ForecastRequest(ContractModel):

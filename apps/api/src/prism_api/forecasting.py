@@ -188,6 +188,29 @@ def forecast_caveat(n_history: int, periods: int, model_used: str) -> str:
     )
 
 
+def _mean_abs_pct_error(predicted: "np.ndarray[Any, Any]", actual: "np.ndarray[Any, Any]") -> Optional[float]:
+    if not np.all(actual != 0):
+        return None
+    return float(np.mean(np.abs((predicted - actual) / actual))) * 100
+
+
+def _naive_baseline(train: pd.Series, periods: int, freq: str) -> tuple["np.ndarray[Any, Any]", str]:
+    """The trivial forecast a model must beat to justify its own complexity: repeat the
+    last observed value (naive), or — once there's a full seasonal cycle of history — the
+    value from exactly one cycle ago for each step (seasonal naive), the standard baseline
+    pair for this kind of comparison. Never itself presented as *the* forecast.
+    """
+    # Matches run_forecast()'s own use_seasonal gate exactly (>= 2 full cycles, not just
+    # one) -- otherwise this baseline could claim seasonality the real model itself
+    # wasn't willing to assume, making the comparison between them unfair.
+    seasonal_periods = _infer_seasonal_periods(freq)
+    if seasonal_periods >= 2 and len(train) >= 2 * seasonal_periods:
+        last_cycle = train.to_numpy()[-seasonal_periods:]
+        reps = int(np.ceil(periods / seasonal_periods))
+        return np.tile(last_cycle, reps)[:periods], f"seasonal naive (repeats the value from {seasonal_periods} period(s) ago)"
+    return np.full(periods, train.iloc[-1]), "naive (repeats the last observed value)"
+
+
 def _holdout_metrics(series: pd.Series, freq: str) -> ForecastMetrics:
     """A single train/test holdout — never presented as the forecast itself, only as a
     diagnostic of how this method performed on this series' own recent history. Reuses
@@ -208,11 +231,22 @@ def _holdout_metrics(series: pd.Series, freq: str) -> ForecastMetrics:
     errors = predicted - actual
     mae = float(np.mean(np.abs(errors)))
     rmse = float(np.sqrt(np.mean(errors**2)))
-    mape = float(np.mean(np.abs(errors / actual))) * 100 if np.all(actual != 0) else None
+    mape = _mean_abs_pct_error(predicted, actual)
     note = "Computed by fitting on all but the last {} point(s) and forecasting them, then comparing to what actually happened.".format(holdout)
     if mape is None:
         note += " MAPE is not shown because the holdout window includes a zero actual value (division by zero)."
-    return ForecastMetrics(mae=mae, rmse=rmse, mape=mape, holdout_points=holdout, note=note)
+
+    naive_predicted, naive_method = _naive_baseline(train, holdout, freq)
+    naive_errors = naive_predicted - actual
+    naive_mae = float(np.mean(np.abs(naive_errors)))
+    naive_rmse = float(np.sqrt(np.mean(naive_errors**2)))
+    naive_mape = _mean_abs_pct_error(naive_predicted, actual)
+
+    return ForecastMetrics(
+        mae=mae, rmse=rmse, mape=mape, holdout_points=holdout, note=note,
+        naive_method=naive_method, naive_mae=naive_mae, naive_rmse=naive_rmse, naive_mape=naive_mape,
+        beats_naive=rmse < naive_rmse,
+    )
 
 
 def _provenance(stored: StoredDataset, method: str, parameters: dict[str, Any]) -> OverviewProvenance:
@@ -247,6 +281,12 @@ def execute_forecast(stored: StoredDataset, request: ForecastRequest) -> Forecas
     metrics = _holdout_metrics(series, freq)
     if metrics.note and metrics.holdout_points == 0:
         warnings.append(metrics.note)
+    elif metrics.beats_naive is False:
+        warnings.append(
+            f"On its own holdout, {result['model_used']} did not beat a {metrics.naive_method} baseline "
+            f"(RMSE {metrics.rmse:.3g} vs. {metrics.naive_rmse:.3g}) — treat this forecast with extra "
+            "skepticism; the simplest possible guess performed at least as well on recent history."
+        )
 
     observed = _points(series.iloc[-MAX_OBSERVED_POINTS:])
     forecast_points = [ForecastPoint(timestamp=index, value=float(row["forecast"])) for index, row in forecast_df.iterrows()]
