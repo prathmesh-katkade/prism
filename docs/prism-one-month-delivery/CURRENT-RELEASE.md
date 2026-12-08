@@ -1,112 +1,93 @@
 # PRISM — one-month delivery sprint
 
-## Objective
+## Objective (locked)
 
-Import → inspect → clean → SQL/statistics → visualize/forecast → report,
-with Atlas providing contextual assistance, polished consistently across
-workspaces, packaged as a release suitable for a data-science portfolio demo.
+A user can ask a business question in natural language and receive a
+reproducible forecasting investigation:
+
+Question → validated time series → baseline/model evaluation → forecast →
+trend/seasonality interpretation → target-gap analysis → explicit
+scenarios → report, with Atlas providing the agreed contextual assistance.
+
+First polished demonstration: retail/product sales (dataset selected, see
+below). Engine stays reusable for user uploads and existing SQL results.
+Second demonstration: a banking/operational aggregate series (Slice 5).
+Bounded stretch: market-microstructure research (Slice 6) — must not
+displace the primary investigation.
 
 ## Schedule
 
 - Start date: **2026-12-09** (Asia/Kolkata)
-- Provisional deadline: **2027-01-08** (30 calendar days later)
-- Timeboxes below are planning allocations, not completion claims.
-
-| Days | Focus |
-|---|---|
-| 1 | Close/contain the large-file interruption |
-| 2–3 | Close SQL/Visualize; audit forecasting + Atlas |
-| 4–13 | Forecasting — main implementation investment |
-| 14–19 | Atlas workspace experience completion |
-| 20–24 | Shared presentation + workspace-specific polish |
-| 25–27 | Integrated native workflows, performance, defect fixes |
-| 28–30 | Release verification, packaging, demo, contingency |
+- **Provisional deadline: `2027-01-08` — unchanged, not restarted.**
+- Timeboxes are planning allocations, not completion claims.
 
 ## Scope exclusions (this month)
 
 - Model recruitment, promotion-policy changes, new agent orchestration for Atlas.
 - Arbitrary desktop control or cloud integration for Atlas.
 - A parallel CSS framework or frontend-language rewrite.
-- Regenerating mascot/concept art from scratch (use approved assets only).
 - Merging to `main` or tagging a release without explicit landing authorization.
+- Credit scoring, individual lending decisions, fraud detection (explicitly
+  outside Slice 5's banking reuse).
+- Live trading, broker connectivity, production HFT (explicitly outside
+  Slice 6).
+- Fake target-attainment probabilities; invented elasticities; causal
+  claims from observational data alone.
 - Architectural storage rewrites for very-large-file support beyond the
-  conservative supported boundary recorded in this doc, unless the user
-  explicitly trades that against the deadline.
+  measured supported boundary (~500 MB / 3M rows, proven this sprint),
+  unless the user explicitly trades that against the deadline.
 
-## Ranked acceptance checklist
+## Locked implementation order and status
 
-1. **Large-file reliability (Day 1)** — real native import of the user's
-   492 MB / 3,002,458-row CSV, with honest stage timing, memory
-   observations, and restart persistence. *(status: see Current milestone)*
-2. **SQL Lab / Visualize closeout** — finish already-started presentation
-   work against `docs/sql-visualize-finish-v1`'s own acceptance material;
-   no redesign. *(status: not yet audited this sprint — prior rounds left
-   it at "ready for visual acceptance", not yet owner-accepted)*
-3. **Forecasting — main investment** — time-axis validation, baselines,
-   honest backtested evaluation, uncertainty, reproducibility, tests.
-   *(status: audited — time-axis validation, uncertainty intervals,
-   reliability caveats, provenance, and tests were already solid going in;
-   naive/seasonal-naive baseline comparison was confirmed absent and is now
-   implemented and tested (`2c6eada`). Still absent: accuracy-by-horizon
-   breakdown, explicit disclosure of duplicate-timestamp averaging /
-   missing-period interpolation in `prepare_series()`.)*
-4. **Atlas workspace completion** — entry/open/close, context, plan/review
-   hierarchy, approval for mutations, honest fallback behavior.
-   *(status: not yet audited this sprint; prior Atlas feature branches are
-   all dormant since Sept–Oct 2026 and appear to predate/feed `main`)*
-5. **Cross-workspace polish** — shared layer first, then workspace-specific.
-6. **Connected verification + release packaging** — representative
-   end-to-end workflows, full gates at a named SHA, native executable
-   proof, portfolio evidence (2 demos).
+| Slice | Content | Status | Effort remaining (estimate) |
+|---|---|---|---|
+| 1 | Complete prompt-to-forecast workflow | **Core done** — validation, naive/seasonal baseline, leakage-free holdout, data-treatment disclosure, evaluation window, NL entry point reusing `/workspace-proposals` (`c1b7957`). Remaining: accuracy-by-horizon breakdown. | 0.5–1 day |
+| 2 | Explanation + goal gap | Decompose/changepoints backend exists and is tested; goal definition (metric/target/deadline/scope), forecast-vs-target arithmetic, and the forecast/arithmetic/scenario/causal distinction are **not implemented**. | 3–5 days (new contract types, new endpoint, new UI panel) |
+| 3 | Scenarios + reports | **Not implemented.** Needs a bounded assumption-editing UI, scenario contract, and export covering chart/values/evaluation/gap/assumptions/limitations/repro settings. | 3–5 days, depends on Slice 2's goal contract |
+| 4 | Atlas experience + shared polish | AtlasDockPanel pattern exists for Clean; **not yet extended to Forecasting's investigation** (entry/clarification/history/evidence around the chart-led layout this slice specifies). Shared-component audit not started. | 4–6 days |
+| 5 | Banking demonstration | Not started. Engine reuse should be straightforward given Slice 1's design (any regular time series works); needs a suitable public dataset and compatibility verification. | 1–2 days once Slices 1–2 are stable |
+| 6 | Bounded microstructure research | Not started. First needs a feasibility assessment (data availability, reconstruction requirements) before any implementation — explicitly a research slice, not a committed build. | 2–3 days research, implementation unscoped until then |
 
-## Current milestone and blocker
+Estimates are from inspecting the actual current code this sprint, not
+assumed — see `HANDOFF.md` for the session-by-session detail each one is
+based on.
 
-**Milestone:** Day 1 — large-file reliability. Found and fixed a **third**
-bottleneck this session (frame re-deserialization cost on every repeat
-read, not just upload) that neither prior fix touched — found specifically
-*because* this session insisted on testing the real native restart cycle
-instead of trusting the earlier endpoint-level proof. See `HANDOFF.md` for
-the measured numbers.
+## Demonstration dataset — selected and documented (2026-12-09)
 
-**Blocker:** the user's PRISM window is currently open, running the
-pre-cache-fix sidecar (`target/release/prism-api.exe` predates `e44f135`).
-Swapping in the fixed binary needs the app closed first — this session
-does not force-close a user's running app. Exact next command is in
-`HANDOFF.md`.
+**UCI "Online Retail"** (Chen, D., 2015, UCI Machine Learning Repository,
+https://doi.org/10.24432/C5BW33) — chosen for verifiable provenance (a
+long-standing, citable academic repository entry, not an unverified
+community upload), explicit **CC BY 4.0** reuse terms, sufficient history
+(541,909 transaction rows, 2010-12-01 to 2011-12-09, a UK-based online
+gift retailer), and granularity that aggregates cleanly to daily/weekly
+revenue (`Quantity × UnitPrice`) for forecasting.
 
-**Second session (same day):** completed the forecasting end-to-end
-workflow's remaining REQUIRED CORRECTNESS items — data-treatment
-disclosure, evaluation-window display, a structural leakage regression
-test (`1fcd0cf`) — then, following this round's own "check CI first"
-instruction, found and fixed a real `phase-1-web` CI failure at `1fcd0cf`
-(`5627fb1`): a possibly-undefined TS field the local `apps/web`-scoped
-typecheck had missed but CI's root-level one caught. See `HANDOFF.md`.
+**Documented limitations** (to carry into the actual demo, not hide):
+some `Quantity` values are negative (returns/cancellations — needs an
+explicit, disclosed treatment decision, not silent dropping); some rows
+have no `CustomerID` (wholesale/guest orders); the series covers ~1 year
+only (enough for weekly/monthly seasonality, not multi-year trend
+claims); single-country-dominant (mostly UK), so cross-country
+generalization claims would be unsupported.
 
-**Also delivered (Phase 3 start):** forecasting now compares
-every result against a naive/seasonal-naive baseline on the same holdout
-(`2c6eada`) — the first concrete increment of the month's main investment,
-not just an audit.
+**Not yet done**: actually downloading, aggregating, and running this
+dataset through the engine end-to-end as the polished demo. That's the
+concrete next step for Slice 1's demonstration requirement.
 
-## Implementation / verification / remote / desktop-build status
+## Native build status
 
-- **Branch:** `prism/sql-visualize-finish-v1`
-- **HEAD:** `0a337d7ff3615a753ef6a8acc05b1c0652186e4d` (matches origin, matches
-  the prompt's own "last audited branch HEAD" — confirmed via `git fetch` +
-  `git rev-parse` this session)
-- **origin/main:** `a2a75f9946606f3eb65166cd827606a83a51d5d3` (unchanged
-  since 2026-11-14; this branch is the active line of work, not main)
-- **Desktop build:** `app.exe` at
-  `apps/desktop-shell/src-tauri/target/release/app.exe`, built 2026-12-03
-  14:06 IST from source `fedb0c7` — **predates** `0a337d7`'s analytics fix
-  at the Rust/frontend layer, but neither of those two commits touched
-  Rust or frontend code, only `apps/api` and `packages/overview-analytics`
-  (Python), so the existing `app.exe` remains valid; only the **sidecar
-  binary** needed rebuilding, which is done
-  (`apps/desktop-shell/src-tauri/binaries/prism-api-x86_64-pc-windows-msvc.exe`,
-  rebuilt 2026-12-03 14:31 IST, contains both fixes).
-- **Not yet done this sprint:** relaunching the app so it actually spawns
-  the rebuilt sidecar, and proving the full real-file workflow end to end
-  through that live pairing.
+See `HANDOFF.md` — **unchanged across all sessions so far**: the user's
+PRISM window has stayed open continuously, so none of this sprint's fixes
+(large-file reliability, forecasting baseline/disclosure/leakage-test/NL
+entry point) have reached the actual desktop app yet. The sidecar binary
+is rebuilt and staged each session; the matching Tauri rebuild is blocked
+by the same running-app file lock every time.
+
+## CI status
+
+Checked and green at every pushed SHA this sprint except one real failure
+(`1fcd0cf`'s `phase-1-web`, fixed in `5627fb1`, reverified green). See
+`HANDOFF.md` for the exact run URLs.
 
 See `HANDOFF.md` for the exact resumption command and `BACKLOG.md` for
-deferred items.
+deferred items and their tradeoffs.
