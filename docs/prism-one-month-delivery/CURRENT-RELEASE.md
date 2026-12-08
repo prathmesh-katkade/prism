@@ -44,7 +44,12 @@ workspaces, packaged as a release suitable for a data-science portfolio demo.
    it at "ready for visual acceptance", not yet owner-accepted)*
 3. **Forecasting — main investment** — time-axis validation, baselines,
    honest backtested evaluation, uncertainty, reproducibility, tests.
-   *(status: not yet audited this sprint)*
+   *(status: audited — time-axis validation, uncertainty intervals,
+   reliability caveats, provenance, and tests were already solid going in;
+   naive/seasonal-naive baseline comparison was confirmed absent and is now
+   implemented and tested (`2c6eada`). Still absent: accuracy-by-horizon
+   breakdown, explicit disclosure of duplicate-timestamp averaging /
+   missing-period interpolation in `prepare_series()`.)*
 4. **Atlas workspace completion** — entry/open/close, context, plan/review
    hierarchy, approval for mutations, honest fallback behavior.
    *(status: not yet audited this sprint; prior Atlas feature branches are
@@ -56,14 +61,23 @@ workspaces, packaged as a release suitable for a data-science portfolio demo.
 
 ## Current milestone and blocker
 
-**Milestone:** Day 1 — large-file reliability, real native proof.
+**Milestone:** Day 1 — large-file reliability. Found and fixed a **third**
+bottleneck this session (frame re-deserialization cost on every repeat
+read, not just upload) that neither prior fix touched — found specifically
+*because* this session insisted on testing the real native restart cycle
+instead of trusting the earlier endpoint-level proof. See `HANDOFF.md` for
+the measured numbers.
 
-**Blocker:** none currently known. Backend-side fixes (`fedb0c7`,
-`0a337d7`) are committed, pushed, and verified against the real file via
-direct API calls to the packaged sidecar binary in isolation. **Not yet
-verified: a real native-app restart cycle** (close app → relaunch → pick
-up the Dec 3 sidecar → upload the real file → restart again → confirm
-persistence). That is this session's immediate next action.
+**Blocker:** the user's PRISM window is currently open, running the
+pre-cache-fix sidecar (`target/release/prism-api.exe` predates `e44f135`).
+Swapping in the fixed binary needs the app closed first — this session
+does not force-close a user's running app. Exact next command is in
+`HANDOFF.md`.
+
+**Also delivered this session (Phase 3 start):** forecasting now compares
+every result against a naive/seasonal-naive baseline on the same holdout
+(`2c6eada`) — the first concrete increment of the month's main investment,
+not just an audit.
 
 ## Implementation / verification / remote / desktop-build status
 
