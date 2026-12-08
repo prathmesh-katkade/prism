@@ -1212,6 +1212,10 @@ class ForecastMetrics(ContractModel):
     naive_rmse: Optional[float] = None
     naive_mape: Optional[float] = None
     beats_naive: Optional[bool] = None
+    # The actual dates the holdout evaluated, not just how many points -- a
+    # count alone doesn't tell the user *which* period the metrics describe.
+    holdout_start: Optional[datetime] = None
+    holdout_end: Optional[datetime] = None
 
 
 class ForecastRequest(ContractModel):

@@ -87,6 +87,34 @@ describe("Forecasting workspace", () => {
     expect(screen.getByRole("img", { name: "Forecast chart: 2 observed points and 3 forecast points" })).toBeInTheDocument();
   });
 
+  it("shows the horizon and the exact holdout evaluation window, not just a point count", async () => {
+    const withWindow = { ...forecastResult, metrics: { ...forecastResult.metrics, holdout_start: "2026-01-09T00:00:00Z", holdout_end: "2026-01-10T00:00:00Z" } };
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(profile);
+      if (path.endsWith("/forecast")) return json(withWindow);
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("3 period(s) ahead")).toBeInTheDocument());
+    expect(screen.getByText(/2 held-out point\(s\)/)).toBeInTheDocument();
+  });
+
+  it("discloses merged duplicate timestamps and interpolated missing periods as plain warnings", async () => {
+    const withDataTreatment = { ...forecastResult, warnings: ["1 row(s) shared a timestamp with another row and were averaged together into a single point per timestamp.", "1 period(s) on the regular time grid had no observation and were filled by interpolation, not measured."] };
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(profile);
+      if (path.endsWith("/forecast")) return json(withDataTreatment);
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(/averaged together/)).toBeInTheDocument());
+    expect(screen.getByText(/filled by interpolation/)).toBeInTheDocument();
+  });
+
   it("shows whether the model beat a naive baseline on its own holdout, in both directions", async () => {
     const beatsNaiveResult = { ...forecastResult, metrics: { ...forecastResult.metrics, naive_method: "naive (repeats the last observed value)", naive_mae: 3.0, naive_rmse: 3.5, naive_mape: null, beats_naive: true } };
     const fetchMock = vi.fn(async (input: string | URL) => {

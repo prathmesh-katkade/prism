@@ -1628,6 +1628,8 @@ export interface ForecastMetrics {
   naive_rmse?: number;
   naive_mape?: number;
   beats_naive?: boolean;
+  holdout_start?: string;
+  holdout_end?: string;
 }
 
 export interface ForecastPoint {

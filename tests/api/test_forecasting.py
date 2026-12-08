@@ -169,6 +169,63 @@ def test_naive_baseline_repeats_the_prior_cycle_when_seasonal() -> None:
     assert "seasonal naive" in method
 
 
+def test_forecast_discloses_merged_duplicate_timestamps_and_interpolated_missing_periods() -> None:
+    # Two rows share 2026-01-03 (averaged into one point) and 2026-01-05 is
+    # entirely absent (a gap on the regular daily grid, filled by
+    # interpolation) -- both are semantics-altering steps prepare_series()
+    # performs silently; this asserts they're disclosed, not just performed.
+    dates = ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-03", "2026-01-04", "2026-01-06", "2026-01-07", "2026-01-08", "2026-01-09", "2026-01-10"]
+    values = [10.0, 11.0, 20.0, 22.0, 13.0, 15.0, 16.0, 17.0, 18.0, 19.0]
+    frame = pd.DataFrame({"date": dates, "revenue": values})
+    buffer = io.StringIO()
+    frame.to_csv(buffer, index=False)
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, buffer.getvalue().encode())
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 2})
+    body = response.json()
+    assert any("averaged together" in warning for warning in body["warnings"])
+    assert any("filled by interpolation" in warning for warning in body["warnings"])
+    assert body["provenance"]["parameters"]["duplicate_timestamps_merged"] == 1
+    assert body["provenance"]["parameters"]["missing_periods_interpolated"] == 1
+
+
+def test_forecast_metrics_report_the_exact_holdout_evaluation_window() -> None:
+    # "Display the evaluation window" means the actual dates, not just a count.
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3})
+    metrics = response.json()["metrics"]
+    holdout = metrics["holdout_points"]
+    expected_dates = pd.date_range("2026-01-01", periods=len(FORECAST_VALUES), freq="D")[-holdout:]
+    assert metrics["holdout_start"][:10] == expected_dates[0].strftime("%Y-%m-%d")
+    assert metrics["holdout_end"][:10] == expected_dates[-1].strftime("%Y-%m-%d")
+
+
+def test_holdout_split_never_fits_on_the_held_out_timestamps(monkeypatch) -> None:
+    # Direct structural proof against leakage: run_forecast (the only place
+    # a model is fit) must receive exactly the training prefix, ending
+    # strictly before the first held-out timestamp -- never the full series,
+    # and never anything from the test window.
+    import prism_api.forecasting as forecasting_module
+
+    captured: dict[str, object] = {}
+    real_run_forecast = forecasting_module.run_forecast
+
+    def spy(series, periods, freq):  # type: ignore[no-untyped-def]
+        captured["train_index"] = series.index
+        return real_run_forecast(series, periods, freq)
+
+    monkeypatch.setattr(forecasting_module, "run_forecast", spy)
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3})
+    metrics = response.json()["metrics"]
+
+    train_index = captured["train_index"]
+    assert len(train_index) == len(FORECAST_VALUES) - metrics["holdout_points"]
+    assert train_index[-1] < pd.Timestamp(metrics["holdout_start"])
+
+
 def test_forecast_omits_metrics_gracefully_when_history_is_too_short_for_a_holdout() -> None:
     # Exactly MIN_HISTORY_POINTS: a holdout would leave fewer than the minimum to fit on.
     csv = _daily_csv("2026-01-01", [float(i) for i in range(8)])

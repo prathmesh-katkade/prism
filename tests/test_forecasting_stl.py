@@ -106,7 +106,7 @@ def test_frequency_aliases_keep_legacy_and_native_seasonality_in_lockstep(alias,
 def test_month_end_inference_returns_pandas_current_canonical_frequency_in_both_ports():
     frame = pd.DataFrame({"date": pd.date_range("2024-01-31", periods=24, freq="ME"), "value": range(24)})
     legacy_series, legacy_freq, legacy_error = prepare_series(frame, "date", "value")
-    native_series, native_freq, native_error = native_forecasting.prepare_series(frame, "date", "value")
+    native_series, native_freq, native_error, _duplicates_merged, _periods_interpolated = native_forecasting.prepare_series(frame, "date", "value")
 
     assert legacy_error is None and native_error is None
     assert legacy_freq == native_freq == "ME"
