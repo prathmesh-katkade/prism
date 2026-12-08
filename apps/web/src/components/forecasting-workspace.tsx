@@ -34,6 +34,9 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
   const [atlas, setAtlas] = useState<AtlasForecastResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [askNote, setAskNote] = useState<string | null>(null);
 
   const load = useCallback(async (id: string) => {
     setState("loading"); setError(null);
@@ -78,6 +81,33 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
 
   useEffect(() => { if (datasetId && datetimeCol && numericCol) void run(); }, [datasetId, datetimeCol, numericCol, mode]);
 
+  // Natural-language entry point: the model only ever proposes *which*
+  // columns and horizon to use - setting the same datetimeCol/numericCol/
+  // horizon/mode state the manual controls below set, so the forecast
+  // itself always runs through the one existing effect/run() path below,
+  // identically whether reached by prompt or by hand. It never computes a
+  // forecast value itself; that still only ever comes from run().
+  async function askForecast(intent: string) {
+    if (!datasetId || intent.trim().length < 3) return;
+    setAsking(true); setAskNote(null); setError(null);
+    try {
+      const response = await fetch(apiUrl("/api/v1/workspace-proposals"), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "forecast", dataset_id: datasetId, intent, expected_revision: profile?.dataset.revision }),
+      });
+      const body = await response.json() as { detail?: string; explanation?: string; provider?: string; forecast_request?: { datetime_col: string; numeric_col: string; horizon: number } | null };
+      if (!response.ok) throw new Error(body.detail ?? "Could not interpret that request.");
+      setAskNote(body.explanation ?? null);
+      if (body.forecast_request) {
+        setMode("forecast");
+        setDatetimeCol(body.forecast_request.datetime_col);
+        setNumericCol(body.forecast_request.numeric_col);
+        setHorizon(body.forecast_request.horizon);
+      }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "This request failed."); }
+    finally { setAsking(false); }
+  }
+
   async function askAtlas(action: AtlasForecastAction) {
     if (!datasetId || !datetimeCol || !numericCol) return;
     try {
@@ -101,6 +131,11 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
   return <article className="forecasting-workspace three-pane">
     <nav className="forecasting-fields" aria-label="Series selection" tabIndex={0}>
       <div className="section-title"><span className="eyebrow">SERIES</span><h2>{profile.dataset.source_name}</h2></div>
+      <form className="atlas-dock-input" onSubmit={(event) => { event.preventDefault(); void askForecast(prompt); }}>
+        <label>Ask PRISM<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={500} placeholder="e.g. Forecast revenue for the next 3 months" disabled={asking} /></label>
+        <button type="submit" className="btn-primary" disabled={!datasetId || asking || prompt.trim().length < 3}>{asking ? "Interpreting…" : "Ask PRISM"}</button>
+      </form>
+      {askNote ? <aside className="atlas-result" aria-live="polite"><small>{askNote}</small></aside> : null}
       <label>Datetime column<select value={datetimeCol} onChange={(event) => setDatetimeCol(event.target.value)}>{datetimeColumns.length ? datetimeColumns.map((c) => <option key={c.name} value={c.name}>{c.name}</option>) : <option value="">No datetime column detected</option>}</select></label>
       <label>Value column<select value={numericCol} onChange={(event) => setNumericCol(event.target.value)}>{numericColumns.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}</select></label>
       <label>Analysis<select value={mode} onChange={(event) => setMode(event.target.value as Mode)}>{MODES.map((m) => <option key={m} value={m}>{m}</option>)}</select></label>

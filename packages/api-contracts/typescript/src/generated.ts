@@ -2550,7 +2550,7 @@ export interface WorkspaceProposalHistoryEntry {
 }
 
 export interface WorkspaceProposalRequest {
-  kind: "clean" | "chart" | "sql";
+  kind: "clean" | "chart" | "sql" | "forecast";
   dataset_id: string;
   intent: string;
   expected_revision?: number;
@@ -2561,7 +2561,7 @@ export interface WorkspaceProposalRequest {
 }
 
 export interface WorkspaceProposalResponse {
-  kind: "clean" | "chart" | "sql";
+  kind: "clean" | "chart" | "sql" | "forecast";
   provider: "ollama" | "unavailable";
   model?: string;
   explanation: string;
@@ -2572,6 +2572,8 @@ export interface WorkspaceProposalResponse {
   chart_spec?: VisualizationSpec;
   chart_preview?: VisualizationDataResponse;
   sql_draft?: string;
+  forecast_request?: ForecastRequest;
+  forecast_result?: ForecastResult;
 }
 
 export interface ApiTransport {

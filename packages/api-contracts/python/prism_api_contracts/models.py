@@ -992,7 +992,7 @@ class WorkspaceProposalHistoryEntry(ContractModel):
 
 
 class WorkspaceProposalRequest(ContractModel):
-    kind: Literal["clean", "chart", "sql"]
+    kind: Literal["clean", "chart", "sql", "forecast"]
     dataset_id: str = Field(min_length=1)
     intent: str = Field(min_length=3, max_length=500)
     expected_revision: Optional[int] = Field(default=None, ge=0)
@@ -1021,7 +1021,7 @@ class WorkspaceProposalClarification(ContractModel):
 
 
 class WorkspaceProposalResponse(ContractModel):
-    kind: Literal["clean", "chart", "sql"]
+    kind: Literal["clean", "chart", "sql", "forecast"]
     provider: Literal["ollama", "unavailable"]
     """The Ollama model that actually answered, when no PRISM_OLLAMA_MODEL is
     configured and one was chosen from whatever is installed - this lane
@@ -1037,6 +1037,12 @@ class WorkspaceProposalResponse(ContractModel):
     chart_spec: Optional[VisualizationSpec] = None
     chart_preview: Optional[VisualizationDataResponse] = None
     sql_draft: Optional[str] = None
+    # The model only ever proposes *which* columns/horizon to forecast; the
+    # forecast itself, its baseline comparison and every metric always come
+    # from execute_forecast() (the same deterministic path the manual
+    # controls use), never from the model's own claims.
+    forecast_request: Optional["ForecastRequest"] = None
+    forecast_result: Optional["ForecastResult"] = None
 
 
 class BoxStats(ContractModel):

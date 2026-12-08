@@ -24,6 +24,14 @@ const forecastResult = {
   warnings: [], provenance: profile.provenance,
 };
 
+const multiMetricProfile = {
+  ...profile,
+  columns: [
+    ...profile.columns,
+    { name: "units", semantic_type: "numeric", missing_pct: 0, unique_count: 10, health: "good", issues: [], warnings: [], distribution: [] },
+  ],
+};
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("Forecasting workspace", () => {
@@ -140,6 +148,57 @@ describe("Forecasting workspace", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
     await waitFor(() => expect(screen.getByText("Does not beat it")).toBeInTheDocument());
+  });
+
+  it("asking PRISM sets the configuration from the model's proposal, then forecasts through the same path the manual controls use", async () => {
+    // revenue auto-selects first (it's listed before units); asking about
+    // "units" must switch the configuration and re-forecast on "units" -
+    // proving the prompt actually drives the same datetimeCol/numericCol
+    // state the dropdowns set, not a separate rendering path.
+    const unitsResult = { ...forecastResult, numeric_col: "units", model_used: "Exponential Smoothing (ETS) for units" };
+    const forecastCalls: unknown[] = [];
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(multiMetricProfile);
+      if (path.endsWith("/workspace-proposals")) return json({ kind: "forecast", provider: "ollama", explanation: "units looks like the requested metric.", forecast_request: { datetime_col: "date", numeric_col: "units", horizon: 3 } });
+      if (path.endsWith("/forecast")) {
+        const body = JSON.parse(String(init?.body)) as { numeric_col: string };
+        forecastCalls.push(body.numeric_col);
+        return json(body.numeric_col === "units" ? unitsResult : forecastResult);
+      }
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(forecastCalls).toContain("revenue")); // the initial auto-select forecast
+
+    fireEvent.change(screen.getByLabelText("Ask PRISM"), { target: { value: "Forecast units for the next 3 days" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask PRISM" }));
+
+    await waitFor(() => expect(screen.getByText("units looks like the requested metric.")).toBeInTheDocument());
+    await waitFor(() => expect(forecastCalls).toContain("units"));
+    await waitFor(() => expect(screen.getByText("Exponential Smoothing (ETS) for units")).toBeInTheDocument());
+  });
+
+  it("shows the model's explanation without changing the configuration when it cannot determine one", async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(profile);
+      if (path.endsWith("/workspace-proposals")) return json({ kind: "forecast", provider: "ollama", explanation: "It isn't clear which metric 'growth' refers to here.", forecast_request: null });
+      if (path.endsWith("/forecast")) return json(forecastResult);
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("Exponential Smoothing (ETS)")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText("Ask PRISM"), { target: { value: "Forecast growth" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask PRISM" }));
+
+    await waitFor(() => expect(screen.getByText("It isn't clear which metric 'growth' refers to here.")).toBeInTheDocument());
+    // Configuration and the manual controls remain exactly as before - unaffected.
+    expect(screen.getByLabelText("Datetime column")).toHaveValue("date");
+    expect(screen.getByLabelText("Value column")).toHaveValue("revenue");
   });
 
   it("shows the error state with a retry control, never an indefinite loading spinner, when the initial load fails", async () => {

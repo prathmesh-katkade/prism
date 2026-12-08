@@ -22,6 +22,7 @@ from prism_api_contracts import (
     CleanOperation,
     CleanPreviewResponse,
     CleanTransformationRequest,
+    ForecastRequest,
     VisualizationDataResponse,
     VisualizationSpec,
     WorkspaceProposalClarification,
@@ -34,6 +35,7 @@ from pydantic import ValidationError
 from sqlglot import expressions as exp
 
 from .clean import preview_transformation
+from .forecasting import execute_forecast
 from .overview import get_profile
 from .overview import store as overview_store
 from .visualize import _aggregate, _facets, _provenance
@@ -77,6 +79,33 @@ def _clean_output_schema() -> dict[str, object]:
             ]},
         },
         "required": ["explanation", "clean_operation"],
+        "additionalProperties": False,
+    }
+
+
+def _forecast_output_schema() -> dict[str, object]:
+    """Constrains the model to proposing *configuration only* - never a
+    forecast value, metric, or confidence claim, which only ever come from
+    execute_forecast() after this response is validated."""
+    return {
+        "type": "object",
+        "properties": {
+            "explanation": {"type": "string"},
+            "forecast_request": {"anyOf": [
+                {"type": "null"},
+                {
+                    "type": "object",
+                    "properties": {
+                        "datetime_col": {"type": "string"},
+                        "numeric_col": {"type": "string"},
+                        "horizon": {"type": "integer"},
+                    },
+                    "required": ["datetime_col", "numeric_col", "horizon"],
+                    "additionalProperties": False,
+                },
+            ]},
+        },
+        "required": ["explanation", "forecast_request"],
         "additionalProperties": False,
     }
 
@@ -178,6 +207,18 @@ async def propose(request: WorkspaceProposalRequest, http_request: Request) -> W
                   'For category_mapping use only literal source values in the named column; never invent values. '
                   'For date conversion never guess date_format: omit it so PRISM can ask the analyst. '
                   'Every proposed edit is only a preview.'),
+        "forecast": ('Return an explanation and forecast_request:null when the request is explanation-only, or when '
+                     'you cannot determine with confidence which column is the timestamp, which column is the '
+                     'numeric metric to forecast, or how many periods ahead to forecast - do not guess at a missing '
+                     'essential. For an explicit request, forecast_request must name datetime_col and numeric_col '
+                     'using the exact column names from the available columns list (never invent a name), and '
+                     'horizon as a whole number of periods matching the data\'s own frequency (e.g. "next three '
+                     'months" means horizon 3 only if the series is monthly; for daily data use the equivalent '
+                     'number of days). This only proposes which columns and horizon to use - the forecast itself, '
+                     'its accuracy, and its comparison to a naive baseline are always computed separately and '
+                     'deterministically after this response, never estimated by you. Your explanation must describe '
+                     'why you chose this configuration, never a forecasted value, trend direction, or outcome - '
+                     'none of that has been computed yet when you answer.'),
     }[request.kind]
     focus = ""
     if request.selected_operation:
@@ -192,7 +233,7 @@ async def propose(request: WorkspaceProposalRequest, http_request: Request) -> W
     payload = {
         "model": os.environ.get("PRISM_OLLAMA_MODEL", ""),
         "stream": False,
-        "format": _clean_output_schema() if request.kind == "clean" else "json",
+        "format": _clean_output_schema() if request.kind == "clean" else _forecast_output_schema() if request.kind == "forecast" else "json",
         "options": {"temperature": 0, "num_predict": 600},
         "prompt": (
             "Return one JSON object. " + shape + " "
@@ -301,6 +342,29 @@ async def propose(request: WorkspaceProposalRequest, http_request: Request) -> W
                                                       warnings=warnings, provenance=_provenance(source), facets=facets)
             return WorkspaceProposalResponse(kind=request.kind, provider="ollama", model=payload["model"], explanation=explanation, evidence=evidence,
                                              chart_spec=spec, chart_preview=chart_preview)
+        if request.kind == "forecast":
+            if candidate.get("forecast_request") is None:
+                return WorkspaceProposalResponse(kind=request.kind, provider="ollama", model=payload["model"], explanation=explanation, evidence=evidence)
+            try:
+                forecast_request = ForecastRequest.model_validate(candidate["forecast_request"])
+            except ValidationError as error:
+                raise ValueError(f"Model-proposed forecast configuration was invalid: {error}") from error
+            if forecast_request.datetime_col not in source.frame.columns or forecast_request.numeric_col not in source.frame.columns:
+                raise ValueError("Model proposed a column that is not in the selected dataset.")
+            try:
+                # The only place a forecast, its baseline comparison, or any
+                # metric is ever computed - identical to what the manual
+                # controls call. The model never sees or invents a forecast
+                # value; it only chose which columns and horizon to ask for.
+                forecast_result = execute_forecast(source, forecast_request)
+            except HTTPException as error:
+                # Same reasoning as the clean/chart paths above: the model
+                # proposed a configuration execute_forecast itself rejects
+                # (e.g. too little history) - model-output validation, not a
+                # dataset-state conflict.
+                raise ValueError(f"Model-proposed forecast could not run: {error.detail}") from error
+            return WorkspaceProposalResponse(kind=request.kind, provider="ollama", model=payload["model"], explanation=explanation, evidence=evidence,
+                                             forecast_request=forecast_request, forecast_result=forecast_result)
         sql = candidate["sql_draft"]
         if not isinstance(sql, str) or len(sql) > 50_000:
             raise ValueError("Model SQL must be a bounded text query.")
