@@ -15,10 +15,11 @@ as a preventive rule in `OPERATING-RULES.md` so it isn't repeated.
 
 - Worktree: `C:\Users\Admin\source\repos\prism-sql-visualize-finish-v1`
 - Branch: `prism/sql-visualize-finish-v1`
-- **HEAD (pushed): `5627fb1`** — verified via `git rev-parse HEAD` and
+- **HEAD (pushed): `6473a6b`** — verified via `git rev-parse HEAD` and
   `git rev-parse origin/prism/sql-visualize-finish-v1`, identical.
-  (`1fcd0cf` was this session's main commit; `5627fb1` is a one-line CI-
-  failure fix on top of it, see below.)
+  (`1fcd0cf` was this session's main forecasting commit; `5627fb1` a
+  one-line CI-failure fix on top; `6473a6b` is docs-only.) **CI confirmed
+  green at this exact SHA — see below.**
 - `origin/main`: `a2a75f9` (unchanged since 2026-11-14 — this branch
   remains the active line of work, not main).
 - Working tree: only `apps/desktop-shell/src-tauri/Cargo.toml` shows a
@@ -91,9 +92,12 @@ line), this file.
   that don't exist in CI's clean checkout — verified via `git check-ignore
   -v` and by filtering the JSON lint report for any file outside those two
   paths (zero found).
-  **CI status at `5627fb1` (the fix): pending/in-progress as of this
-  write-up — check `gh pr checks 19` next session if this session ends
-  before it completes, and do not assume green without looking.**
+  **CI status, confirmed green**: re-checked after the fix landed — run
+  [48151019019](https://github.com/prathmesh-katkade/prism/actions/runs/48151019019)
+  at SHA `6473a6b` (current HEAD, includes `5627fb1`'s fix in its
+  history), all 5 jobs pass: `legacy-regression`, `phase-1-python`,
+  `phase-1-web` (the one that failed before), `phase-4-live-e2e`,
+  `secret-scan`.
 
 ## Native executable / build provenance
 
