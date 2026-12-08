@@ -6,8 +6,12 @@ Last updated: 2026-12-09, end of this (third) session today.
 
 - Worktree: `C:\Users\Admin\source\repos\prism-sql-visualize-finish-v1`
 - Branch: `prism/sql-visualize-finish-v1`
-- **HEAD (pushed): `c1b7957`** — verified via `git rev-parse HEAD` and
+- **HEAD (pushed): `db21e49`** — verified via `git rev-parse HEAD` and
   `git rev-parse origin/prism/sql-visualize-finish-v1`, identical.
+  **CI confirmed green at this exact SHA** — run
+  [48162503953](https://github.com/prathmesh-katkade/prism/actions/runs/48162503953),
+  all 5 jobs pass. (`c1b7957`, the NL-forecasting commit, was also
+  independently confirmed all-green before the docs commit on top.)
 - `origin/main`: `a2a75f9` (unchanged since 2026-11-14 — this branch
   remains the active line of work, not main).
 - Working tree: only `apps/desktop-shell/src-tauri/Cargo.toml` shows a
@@ -75,11 +79,8 @@ locked 6-slice product direction + dataset research + effort estimates),
   packages` (CI's exact command) — 208 "errors," all independently
   confirmed to come from the two untracked/gitignored build-artifact
   directories noted above; zero from real source.
-- **CI: checked at `c1b7957`, still in progress as of this write-up**
-  (`legacy-regression`/`secret-scan` passed; `phase-1-python`/
-  `phase-1-web`/`phase-4-live-e2e` pending). **Do not assume green —
-  check `gh pr checks 19` first thing next session if this ended before
-  it completed.**
+- **CI: confirmed green** at both `c1b7957` and `db21e49` (current HEAD),
+  all 5 jobs each.
 
 ## Native executable / build provenance
 
