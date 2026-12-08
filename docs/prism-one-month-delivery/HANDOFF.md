@@ -1,158 +1,175 @@
 # HANDOFF — resume with "Continue PRISM from HANDOFF.md"
 
-Last updated: 2026-12-09, end of this session.
+Last updated: 2026-12-09, end of this (second) session.
+
+**Mid-session correction**: this session's own first-priority instruction
+was "check CI first" — followed through on that *before* finalizing this
+handoff, and it caught a real failure: `phase-1-web` failed at `1fcd0cf`
+with a genuine `tsc` error CI's root-level typecheck caught that this
+session's `apps/web`-scoped local check had missed. Fixed in `5627fb1`,
+re-verified against the exact root-level CI commands this time (not just
+re-run the same narrower check). See below for the full story — recorded
+as a preventive rule in `OPERATING-RULES.md` so it isn't repeated.
 
 ## Worktree, branch, SHA
 
 - Worktree: `C:\Users\Admin\source\repos\prism-sql-visualize-finish-v1`
 - Branch: `prism/sql-visualize-finish-v1`
-- **HEAD (pushed): `2c6eada`** — verified via `git rev-parse HEAD` and
+- **HEAD (pushed): `5627fb1`** — verified via `git rev-parse HEAD` and
   `git rev-parse origin/prism/sql-visualize-finish-v1`, identical.
-- `origin/main`: `a2a75f9` (unchanged since 2026-11-14 — this branch remains
-  the active line of work, not main).
-- Working tree: only `apps/desktop-shell/src-tauri/Cargo.toml` shows a diff,
-  and it is a pure CRLF line-ending artifact with zero real content change —
-  re-verified this session via `git diff` (empty after line-ending
-  normalization). Leave it unstaged, as every prior round has.
-- Untracked, pre-existing, not mine to touch:
-  `.prism/seed-visualize-fixture-20261114.sql`,
-  `.prism/viz-finish-20261114/`, `apps/desktop-shell/src-tauri/apps/`.
+  (`1fcd0cf` was this session's main commit; `5627fb1` is a one-line CI-
+  failure fix on top of it, see below.)
+- `origin/main`: `a2a75f9` (unchanged since 2026-11-14 — this branch
+  remains the active line of work, not main).
+- Working tree: only `apps/desktop-shell/src-tauri/Cargo.toml` shows a
+  diff, still the pure CRLF line-ending artifact every prior round found —
+  leave unstaged.
+- Untracked, pre-existing, not mine: `.prism/seed-visualize-fixture-
+  20261114.sql`, `.prism/viz-finish-20261114/`,
+  `apps/desktop-shell/src-tauri/apps/`.
 
-## Commits this session
+## Commits, in order (full chain, not just this session)
 
-1. `fedb0c7` *(prior session, already landed)* — stream large uploads
-   instead of double-buffering.
-2. `0a337d7` *(prior session, already landed)* — sample column-type/PII
-   heuristics instead of full scans.
-3. `e44f135` — cache the deserialized frame per
-   (dataset_id, revision, source_fingerprint) in `DurableDatasetStore.get()`.
-   This is the fix for the **third, largest** bottleneck, found only by
-   testing the real native restart cycle this session (see below) — the
-   first two fixes only addressed upload-time cost; every *repeat* profile/
-   rows/Atlas request was still re-reading and re-deserializing the entire
-   956 MB stored JSON blob from scratch, every time.
-4. `2c6eada` — forecasting: every forecast result now reports a naive (or
-   seasonal-naive) baseline's MAE/RMSE/MAPE on the same holdout, and
-   `beats_naive: bool`. First concrete Phase 3 increment; a confirmed-absent
-   capability before this (zero mentions of "naive"/"baseline" anywhere in
-   forecasting code or tests, checked via grep before writing anything).
+1. `fedb0c7`, `0a337d7` *(earlier session)* — stream large uploads; sample
+   column-type/PII heuristics.
+2. `e44f135` *(prior session)* — cache the deserialized frame per
+   (dataset_id, revision, source_fingerprint) — fixes the ~67s-per-repeat-
+   view bug found by testing the real native restart cycle.
+3. `2c6eada` *(prior session)* — forecasting: naive/seasonal-naive baseline
+   comparison on every holdout, `beats_naive`, a UI row for it.
+4. `914a7bc` *(prior session)* — docs only.
+5. **`1fcd0cf` (this session)**, **`5627fb1` (this session, CI-failure fix)**
+   — forecasting: discloses
+   `duplicate_timestamps_merged`/`missing_periods_interpolated` as plain
+   warnings (previously silent — a real "changed data semantics without
+   saying so" gap); `ForecastMetrics` gains `holdout_start`/`holdout_end`
+   (a point count alone doesn't say *which* dates a holdout evaluated); a
+   direct structural **leakage regression test** that spies on
+   `run_forecast` and asserts the holdout's training call never sees
+   anything at or after the first held-out timestamp. Frontend: adds
+   Horizon and "Evaluated on … (window)" rows; the data-treatment warnings
+   render through the already-existing warnings list (no new UI plumbing).
+   `prepare_series()`'s return arity changed (2 new trailing counts) — the
+   one direct native/legacy parity test call site
+   (`tests/test_forecasting_stl.py`) was updated to match.
 
-Also created this session: `docs/prism-one-month-delivery/{CURRENT-RELEASE,
-BACKLOG,OPERATING-RULES}.md` (this directory).
+Docs updated this session: `CURRENT-RELEASE.md` (forecasting checklist
+line), this file.
 
-## Exact test results (this session, this SHA)
+## Exact test results (this session, SHA `1fcd0cf`)
 
 - Backend full deterministic suite (`pytest tests/api tests/contracts
-  tests/migration tests/overview tests/sql_lab`): **805 passed, 8 skipped**,
-  0 failed. (Was 793/8 before this session's work; +12 from the cache tests
-  (4), forecasting baseline tests (3 backend), and earlier overview
-  boundary tests already counted in the 793 baseline.)
+  tests/migration tests/overview tests/sql_lab`): **808 passed, 8 skipped**,
+  0 failed (was 805 before this session's 3 new backend tests).
 - `ruff check apps/api/src packages tools/check_boundaries.py
   tools/generate_typescript_contracts.py tools/check_secrets.py tests` —
   all checks passed.
 - `mypy --follow-imports=skip --allow-subclassing-any
   --allow-untyped-decorators --no-warn-return-any apps/api/src packages` —
   no issues, 102 source files.
-- `python tools/generate_typescript_contracts.py --check` — in sync.
-- Frontend (`npx vitest run` in `apps/web`): **164 passed** (was 162), 19
+- `python tools/generate_typescript_contracts.py --check` — in sync (ran
+  the generator, then `--check` confirmed no further diff).
+- Frontend (`npx vitest run` in `apps/web`): **166 passed** (was 164), 19
   test files, 0 failed. `tsc --noEmit` and `eslint` clean on every touched
   file.
-- **Not run this session** (no code-touching reason to, per the efficiency
-  rules): the real MySQL / live-browser suites, the full `cargo test`
-  (none exist in this codebase — confirmed in a prior round, no `#[test]`
-  anywhere in `apps/desktop-shell/src-tauri/src`). Run these again only
-  before an actual release candidate.
-- CI: **not checked at this SHA this session** — no fresh push-triggered CI
-  run was inspected. Next session should `gh pr checks` (or equivalent) at
-  `2c6eada` before claiming release-candidate status.
+- **Not run this session**: real MySQL / live-browser suites (no change
+  touched that surface); `cargo test` (still none exist in this codebase).
+- **CI checked this session at `1fcd0cf` (PR #19, run 48149614489) and
+  found a real failure**: `phase-1-web` — `tsc --noEmit -p tsconfig.json`
+  (root tsconfig, CI's exact command) flagged
+  `apps/web/src/components/forecasting-workspace.tsx(130,10):
+  'forecastResult.metrics.holdout_points' is possibly 'undefined'`. This
+  session's own earlier `npx tsc --noEmit` check (run from inside
+  `apps/web`) had passed — a different tsconfig scope than CI's root-level
+  invocation, so it missed this. Fixed in `5627fb1`, re-verified against
+  the *exact* root-level commands (`npx tsc --noEmit -p tsconfig.json`,
+  `npx eslint --max-warnings=0 apps packages`, `npm run test:web`, all
+  from repo root) before pushing the fix — root typecheck now clean, 166
+  frontend tests pass, and the only lint "errors" (208 of them) are
+  confirmed to come entirely from two untracked, `.gitignore`d local Tauri
+  build-artifact directories (`target-normal-default`, `target-review`)
+  that don't exist in CI's clean checkout — verified via `git check-ignore
+  -v` and by filtering the JSON lint report for any file outside those two
+  paths (zero found).
+  **CI status at `5627fb1` (the fix): pending/in-progress as of this
+  write-up — check `gh pr checks 19` next session if this session ends
+  before it completes, and do not assume green without looking.**
 
 ## Native executable / build provenance
 
-- `app.exe`: `apps/desktop-shell/src-tauri/target/release/app.exe`, built
-  2026-12-03 from source `fedb0c7` (Rust/frontend untouched since — the
-  Rust side has had zero source changes across `fedb0c7`→`0a337d7`→
-  `e44f135`→`2c6eada`, all four are pure Python/TS-contract changes, so
-  this exact `app.exe` binary remains current; **no Tauri rebuild is
-  needed** for the current fixes to take effect, only the sidecar).
-- Sidecar: **`apps/desktop-shell/src-tauri/binaries/
-  prism-api-x86_64-pc-windows-msvc.exe`, rebuilt this session from `2c6eada`
-  (includes the frame-cache fix and the naive-baseline forecasting
-  feature)**, SHA-256 not yet recorded for this exact build (record it next
-  session with `certutil -hashfile ... SHA256` immediately after the next
-  `build_sidecar.py` run, before relying on it).
-- **Known gap, exact next action**: `target/release/prism-api.exe` (the
-  copy Tauri's `app.exe` actually spawns) is **still the version from
-  `fedb0c7`-era** (pre-cache-fix) as of this handoff, because the user's
-  PRISM window is open and has that file locked — a direct overwrite fails
-  with "Device or resource busy", and this session does not force-close
-  the user's running app (that classifier boundary was hit and respected
-  twice this session). **Next action**: once the user closes PRISM, copy
-  `binaries/prism-api-x86_64-pc-windows-msvc.exe` →
-  `target/release/prism-api.exe` (NOT just rely on `binaries/` — that
-  directory is only read when Tauri itself runs a build; the deployed
-  `target/release` copy needs updating by hand when only the sidecar, not
-  the Rust app, changed), then relaunch and verify the hash matches before
-  calling it tested.
-- The real durable history used by the packaged app lives at
-  `%APPDATA%\com.prism.desktop\.prism\runtime\analytical-history.sqlite`
-  (Tauri sets the sidecar's cwd to the OS app-data dir, **not** the repo —
-  this cost real time to discover this session; don't re-derive it, it's
-  recorded here and in `OPERATING-RULES.md` isn't yet but should be added
-  if this trips up a future session again).
-
-## Real evidence gathered this session (large-file Phase 1)
-
-Against the user's actual file, `C:\Users\Admin\Downloads\Dataset.csv`
-(492,258,374 bytes; independently CSV-parsed row count **3,002,458**,
-confirmed via Python's `csv` module, not just a line count, in an earlier
-round — not re-verified this session since the file didn't change):
-
-| Stage | Before any fix | After `fedb0c7`+`0a337d7` | After `e44f135` (cache) |
-|---|---|---|---|
-| Upload (bytes→parsed→stored), fresh process | ~3.9 GB peak RSS | ~3.4 GB peak RSS | unchanged (cache doesn't touch upload) |
-| `build_overview()` alone, clean venv | ~105s | ~15-23s | unchanged (cache doesn't touch analytics cost, only re-read cost) |
-| **Repeat** profile fetch of an *already-stored* dataset (the real bug this session found) | not separately measured before | **~67s** (SQL read 2.45s + `pd.read_json` 24.19s + `build_overview` ~39s) — measured live against the packaged sidecar and the user's real stored dataset | **not yet re-measured against the packaged binary** — unit-level cache-hit tests pass (4 new tests), but the live end-to-end "second profile fetch is now near-instant" re-measurement is blocked on the same `target/release/prism-api.exe` swap described above |
-
-**This session's one real mistake, caught by its own process**: first
-attempt to verify the sidecar rebuild used `app.exe` + a *stale*
-`target/release/prism-api.exe` left over from the `fedb0c7`-era Tauri
-build, measured its hash, found it did NOT match the newly-rebuilt
-`binaries/` copy, and only then discovered Tauri's `externalBin` copy is a
-one-time build-time action, not a live symlink — exactly the "Do not
-launch an old executable from another target directory" trap this round's
-brief named by name. Documented as a recurring-mistake entry in
-`OPERATING-RULES.md`.
+- `app.exe`: `apps/desktop-shell/src-tauri/target/release/app.exe`, still
+  the **2026-12-03 build from source `fedb0c7`**. This session's frontend
+  change (the Horizon/evaluation-window UI rows) is **NOT in this binary**
+  — confirmed by attempting `npx tauri build --no-bundle` this session,
+  which failed with the exact same `Os { code: 5, kind: PermissionDenied,
+  message: "Access is denied." }` on `target\release` as every prior
+  attempt while the app is running. **The desktop app the user can open
+  right now does not yet show this session's forecasting UI changes.**
+- Sidecar: `apps/desktop-shell/src-tauri/binaries/
+  prism-api-x86_64-pc-windows-msvc.exe` rebuilt this session from `1fcd0cf`
+  (198 MB) — contains the frame cache fix, naive-baseline comparison, AND
+  this session's disclosure/evaluation-window additions. `5627fb1` (the CI
+  fix on top) only touched the frontend `.tsx` file, so this sidecar build
+  is still current for `5627fb1` too — but the matching Tauri/frontend
+  rebuild to actually ship the UI fix hasn't happened (same lock). SHA-256
+  not yet recorded for this exact sidecar build — record it next session
+  immediately after confirming deployment.
+- **Still-open gap from last session, unchanged**: `target/release/
+  prism-api.exe` (what the running `app.exe` actually spawned) is still
+  the pre-cache-fix sidecar from `fedb0c7`. The user's PRISM window
+  (`app.exe` PID 20892, `prism-api.exe` PIDs 22548/28524 this session —
+  same PIDs as last session's handoff, confirming it was never closed
+  between sessions) is **still running**, still locking both
+  `target/release/app.exe` and `target/release/prism-api.exe`. Not
+  force-closed this session either (hit and respected the same boundary).
+- Net effect: **the user has been running the exact same pre-cache-fix,
+  pre-this-session native build across both sessions.** Nothing new has
+  reached their hands yet from the native app's perspective — all
+  verification so far has been via direct API calls to isolated/rebuilt
+  sidecar binaries, not the actual running desktop app.
+- Durable history path for the packaged app (recorded last session, holds):
+  `%APPDATA%\com.prism.desktop\.prism\runtime\analytical-history.sqlite`.
 
 ## Exact next command
 
-1. Ask the user to close the currently-open PRISM window (it's running
-   `target/release/prism-api.exe` from before the cache fix).
-2. `cp apps/desktop-shell/src-tauri/binaries/prism-api-x86_64-pc-windows-msvc.exe apps/desktop-shell/src-tauri/target/release/prism-api.exe`
-3. Relaunch `apps/desktop-shell/src-tauri/target/release/app.exe`, confirm
-   the hash via `certutil -hashfile` matches `binaries/`'s copy.
-4. Re-fetch the already-stored real dataset's profile twice in a row
-   (`GET /api/v1/overview/datasets/ds_8b2e5245b4e44463b08d16a7ed5d7d53/profile`
-   — this exact dataset_id is already in the user's real workspace) and
-   confirm the **second** call is near-instant (cache hit), not ~67s again.
-   This is the actual close-out evidence Phase 1 still needs.
-5. Then resume Phase 2A (SQL Lab/Visualize closeout audit — not yet started
-   this sprint) or continue Phase 3 (forecasting): next unimplemented
-   checklist items are "Accuracy by horizon" (currently one aggregate
-   MAE/RMSE/MAPE for the whole holdout, not broken down by forecast step)
-   and explicit disclosure of how many duplicate timestamps were averaged /
-   missing periods were interpolated in `prepare_series()` (currently
-   silent — a real transparency gap against this round's own checklist
-   item "Explicit aggregation and missing-data treatment").
+1. **First**: check CI at `1fcd0cf` (e.g. `gh pr checks` or equivalent) —
+   two sessions of pushes have gone unverified.
+2. Ask the user to close PRISM (same ask as last session, still pending).
+   Once closed:
+   - `cp apps/desktop-shell/src-tauri/binaries/prism-api-x86_64-pc-windows-msvc.exe apps/desktop-shell/src-tauri/target/release/prism-api.exe`
+     (sidecar-only fix path, fast) **or**
+   - `npx tauri build --no-bundle` from `apps/desktop-shell` (needed this
+     time too, since the frontend changed — the sidecar-only copy won't
+     pick up the new Horizon/evaluation-window UI rows).
+   - Relaunch, verify the sidecar hash, and — this is the still-outstanding
+     Phase 1 close-out evidence from last session — re-fetch
+     `ds_8b2e5245b4e44463b08d16a7ed5d7d53`'s profile twice in a row and
+     confirm the second call is near-instant, not ~67s.
+3. Then continue forecasting (Phase 3) or start the Phase 2A SQL Lab/
+   Visualize closeout audit (still not started either session). Remaining
+   forecasting gaps from the original checklist, lowest-hanging first:
+   accuracy broken down by forecast step/horizon (currently one aggregate
+   MAE/RMSE/MAPE for the whole holdout); decompose/changepoints don't yet
+   get the same data-treatment warning surfaced in their own responses
+   (only in provenance.parameters — a deliberate, documented scope
+   decision this session, not an oversight, since this round's brief
+   named "the forecast workflow" specifically).
+
+## Known limitations / things that did NOT get done this session
+
+- Native build verification for this session's changes: **blocked**, see
+  above. Nothing to capture a screenshot of yet for this session's work
+  specifically.
+- CI status: unchecked across two full sessions now — flagged as the
+  first thing to fix next time.
+- SQL Lab/Visualize closeout audit (Phase 2A): not started either session.
+- Accuracy-by-horizon breakdown: not implemented.
 
 ## Running processes / isolated test state at end of session
 
-- One PRISM instance running (user's), `app.exe` + 2x `prism-api.exe`
-  (onefile parent/child), port 8000, pre-cache-fix sidecar. Not touched.
-- No other orphaned test sidecars from this session are believed to be
-  running (checked at session start; none found). If `netstat -ano |
-  findstr :8097` or `:8098` or `:8099` show a LISTENING entry next session,
-  those would be leftover isolated test instances from *prior* sessions —
-  safe to ignore or let time out, never force-killed.
-- Local scratch test artifacts from this session, safe to ignore/delete:
-  `C:\Users\Admin\AppData\Local\Temp\claude\prism-realfile-test\`,
-  `C:\Users\Admin\AppData\Local\Temp\claude\real_profile.json`.
+- Same PRISM instance as last session's handoff recorded, still running,
+  still untouched: `app.exe` PID 20892, `prism-api.exe` PIDs 22548/28524,
+  port 8000, pre-cache-fix sidecar.
+- No new orphaned test sidecars from this session (none were launched this
+  session beyond the two build/rebuild attempts, which don't leave running
+  processes).

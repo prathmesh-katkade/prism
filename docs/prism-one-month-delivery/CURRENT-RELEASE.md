@@ -74,7 +74,15 @@ Swapping in the fixed binary needs the app closed first — this session
 does not force-close a user's running app. Exact next command is in
 `HANDOFF.md`.
 
-**Also delivered this session (Phase 3 start):** forecasting now compares
+**Second session (same day):** completed the forecasting end-to-end
+workflow's remaining REQUIRED CORRECTNESS items — data-treatment
+disclosure, evaluation-window display, a structural leakage regression
+test (`1fcd0cf`) — then, following this round's own "check CI first"
+instruction, found and fixed a real `phase-1-web` CI failure at `1fcd0cf`
+(`5627fb1`): a possibly-undefined TS field the local `apps/web`-scoped
+typecheck had missed but CI's root-level one caught. See `HANDOFF.md`.
+
+**Also delivered (Phase 3 start):** forecasting now compares
 every result against a naive/seasonal-naive baseline on the same holdout
 (`2c6eada`) — the first concrete increment of the month's main investment,
 not just an audit.

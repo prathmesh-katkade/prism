@@ -72,6 +72,19 @@ stated a concrete rule; not a paraphrase of the whole prompt.
   target is locked by a *disposable, isolated* test process of this
   session's own making, as opposed to the user's real running app, which
   must never be killed without being asked first.
+- **`npx tsc --noEmit` run from inside `apps/web` passed locally, but CI's
+  `phase-1-web` failed the same commit** on the exact same file
+  (`forecastResult.metrics.holdout_points` possibly undefined — every
+  `ForecastMetrics` field with a Python default generates as optional TS).
+  CI runs `tsc --noEmit -p tsconfig.json` from the **repo root**, which
+  resolves a different/stricter tsconfig scope than running `tsc` from a
+  package subdirectory. Preventive check: before trusting a local
+  lint/typecheck/test result as equivalent to CI's, read the actual CI
+  workflow step and run that **exact command from that exact directory**
+  (root vs. package), not an equivalent-seeming local invocation. Also:
+  check CI at the actual SHA after every push, not just the gates run
+  locally — two full sessions went by this sprint with zero CI checks
+  before this caught it.
 
 ## Process safety
 
