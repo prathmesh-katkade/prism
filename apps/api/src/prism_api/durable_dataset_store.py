@@ -12,6 +12,7 @@ import io
 import random
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -64,6 +65,18 @@ _revisions = Table(
 )
 _schema = Table("prism_dataset_schema_version", _metadata, Column("version", Integer, primary_key=True))
 
+# get() is called on every Overview profile/rows/Atlas request for the active
+# dataset, each of which previously re-read and re-deserialized the *entire*
+# stored frame_json column from scratch. Measured against the real 3M-row
+# dataset this store is built for: that column is 956 MB of JSON text, and
+# pd.read_json(orient="table") alone took ~24s to turn it back into a
+# DataFrame -- paid again on every single repeat view of the same dataset,
+# not just once. (dataset_id, revision, source_fingerprint) is this table's
+# own composite primary key, so it's a safe cache key: a revert or a new
+# Clean revision changes the key and naturally misses the cache rather than
+# serving stale data. Bounded small since each cached frame can be 1+ GB.
+_FRAME_CACHE_MAX_ENTRIES = 4
+
 
 @dataclass(frozen=True)
 class StoredDataset:
@@ -83,6 +96,7 @@ class DurableDatasetStore:
     def __init__(self, database_url: str | None = None) -> None:
         url = database_url or history_database_url()
         self.engine = create_engine(url, future=True, pool_pre_ping=True, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {})
+        self._frame_cache: OrderedDict[tuple[str, int, str], StoredDataset] = OrderedDict()
         _metadata.create_all(self.engine)
         columns = inspect(self.engine).get_columns("prism_dataset_revisions")
         if self.engine.dialect.name == "mysql":
@@ -170,12 +184,37 @@ class DurableDatasetStore:
         # Active rows form the retained revision branch. Its highest revision
         # is the head even when the database truncates activation timestamps
         # to one second; revert explicitly deactivates every later revision.
-        statement = select(_revisions).where(and_(_revisions.c.dataset_id == dataset_id, _revisions.c.is_active.is_(True))).order_by(desc(_revisions.c.revision)).limit(1)
+        #
+        # This first query deliberately omits frame_json: it only needs the
+        # cache key (revision, source_fingerprint), and that column alone is
+        # hundreds of MB to a GB+ for a large dataset -- pulling it across
+        # the DB driver just to check whether the cache already has it would
+        # undo the point of caching.
+        key_statement = (
+            select(_revisions.c.revision, _revisions.c.source_fingerprint)
+            .where(and_(_revisions.c.dataset_id == dataset_id, _revisions.c.is_active.is_(True)))
+            .order_by(desc(_revisions.c.revision)).limit(1)
+        )
+        with self.engine.connect() as connection:
+            key_row = connection.execute(key_statement).mappings().first()
+        if key_row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Overview dataset was not found.")
+        cache_key = (dataset_id, key_row["revision"], key_row["source_fingerprint"])
+        cached = self._frame_cache.get(cache_key)
+        if cached is not None:
+            self._frame_cache.move_to_end(cache_key)
+            return cached
+        statement = select(_revisions).where(and_(_revisions.c.dataset_id == dataset_id, _revisions.c.revision == cache_key[1], _revisions.c.source_fingerprint == cache_key[2]))
         with self.engine.connect() as connection:
             row = connection.execute(statement).mappings().first()
         if row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Overview dataset was not found.")
-        return self._stored(row)
+        stored = self._stored(row)
+        self._frame_cache[cache_key] = stored
+        self._frame_cache.move_to_end(cache_key)
+        if len(self._frame_cache) > _FRAME_CACHE_MAX_ENTRIES:
+            self._frame_cache.popitem(last=False)
+        return stored
 
     def latest(self) -> StoredDataset | None:
         with self.engine.connect() as connection:
