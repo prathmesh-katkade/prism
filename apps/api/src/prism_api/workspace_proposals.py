@@ -259,7 +259,16 @@ async def propose(request: WorkspaceProposalRequest, http_request: Request) -> W
         ),
     }
     try:
-        timeout = min(30.0, max(1.0, float(os.environ.get("PRISM_OLLAMA_TIMEOUT_SECONDS", "10"))))
+        # 30s was too tight for real local CPU inference: measured directly against
+        # this machine's installed qwen2.5:3b, a *minimal* 10-token completion with
+        # the model already warm still took ~6s (prompt evaluation alone was ~94ms/
+        # token), and this endpoint's own schema-constrained forecast prompt is
+        # several hundred tokens before the model generates a single token back -
+        # 30s could be exhausted by prompt evaluation alone. The disconnect-polling
+        # loop just below already cancels cleanly if the analyst navigates away, so
+        # a higher ceiling doesn't risk an unrecoverable hang - it only gives a
+        # genuinely slower local model, not a stuck one, room to actually finish.
+        timeout = min(120.0, max(1.0, float(os.environ.get("PRISM_OLLAMA_TIMEOUT_SECONDS", "10"))))
         url = os.environ.get("PRISM_OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/") + "/api/generate"
         async with httpx.AsyncClient(timeout=timeout) as async_client:
             if not payload["model"]:
@@ -366,6 +375,15 @@ async def propose(request: WorkspaceProposalRequest, http_request: Request) -> W
                 forecast_request = ForecastRequest.model_validate(candidate["forecast_request"])
             except ValidationError as error:
                 raise ValueError(f"Model-proposed forecast configuration was invalid: {error}") from error
+            if forecast_request.target_value is not None:
+                # A real small local model, observed live: it can set both an
+                # explicit target_value AND target_requested_without_a_value=true
+                # in the same response - internally contradictory, not just
+                # unhelpful. Having an actual number makes "asked without one"
+                # false by definition, regardless of what the model itself
+                # claimed; this is a consistency guard on the model's own
+                # output, not a new judgment of intent.
+                target_requested_without_a_value = False
             if forecast_request.datetime_col not in source.frame.columns or forecast_request.numeric_col not in source.frame.columns:
                 raise ValueError("Model proposed a column that is not in the selected dataset.")
             try:

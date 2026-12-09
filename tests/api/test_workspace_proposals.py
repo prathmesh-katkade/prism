@@ -68,6 +68,27 @@ def test_forecast_proposal_runs_the_real_deterministic_forecast_from_model_chose
     assert manual.json()["metrics"] == body["forecast_result"]["metrics"]
 
 
+def test_forecast_proposal_corrects_a_self_contradictory_target_requested_flag(monkeypatch: MonkeyPatch) -> None:
+    # Observed live against a real local model (qwen2.5:3b): it returned both
+    # an explicit target_value AND target_requested_without_a_value=true in
+    # the same response - internally contradictory, since a real number
+    # makes "asked without one" false by definition. The response must not
+    # propagate that contradiction to the analyst.
+    monkeypatch.setenv("PRISM_AI_PROVIDER", "ollama")
+    client = TestClient(create_app())
+    dataset_id = _forecast_source(client)
+    _mock_ollama(monkeypatch, lambda *_a, **_k: _model_response({
+        "explanation": "Target is 120000.",
+        "forecast_request": {"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": 120000.0},
+        "target_requested_without_a_value": True,  # contradicts its own target_value above
+    }))
+    result = client.post("/api/v1/workspace-proposals", json={"kind": "forecast", "dataset_id": dataset_id, "intent": "Forecast revenue, target is 120000"})
+    body = result.json()
+    assert body["forecast_request"]["target_value"] == 120000.0
+    assert body["forecast_result"]["target_gap"] is not None
+    assert body["target_requested_without_a_value"] is False
+
+
 def test_forecast_proposal_extracts_an_explicit_numeric_target_and_computes_a_real_gap(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("PRISM_AI_PROVIDER", "ollama")
     client = TestClient(create_app())
