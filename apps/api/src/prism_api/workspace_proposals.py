@@ -99,13 +99,21 @@ def _forecast_output_schema() -> dict[str, object]:
                         "datetime_col": {"type": "string"},
                         "numeric_col": {"type": "string"},
                         "horizon": {"type": "integer"},
+                        # Only set when the intent states an explicit number (e.g. "reach
+                        # $50,000") - never inferred, guessed, or derived from the data.
+                        "target_value": {"anyOf": [{"type": "null"}, {"type": "number"}]},
                     },
-                    "required": ["datetime_col", "numeric_col", "horizon"],
+                    "required": ["datetime_col", "numeric_col", "horizon", "target_value"],
                     "additionalProperties": False,
                 },
             ]},
+            # True only when the intent asks about a target/goal ("are we on track",
+            # "how far from our target") but states no explicit number - distinct from
+            # simply not mentioning a target at all, so the UI can prompt specifically
+            # for the missing number rather than silently skipping target analysis.
+            "target_requested_without_a_value": {"type": "boolean"},
         },
-        "required": ["explanation", "forecast_request"],
+        "required": ["explanation", "forecast_request", "target_requested_without_a_value"],
         "additionalProperties": False,
     }
 
@@ -214,11 +222,18 @@ async def propose(request: WorkspaceProposalRequest, http_request: Request) -> W
                      'using the exact column names from the available columns list (never invent a name), and '
                      'horizon as a whole number of periods matching the data\'s own frequency (e.g. "next three '
                      'months" means horizon 3 only if the series is monthly; for daily data use the equivalent '
-                     'number of days). This only proposes which columns and horizon to use - the forecast itself, '
-                     'its accuracy, and its comparison to a naive baseline are always computed separately and '
-                     'deterministically after this response, never estimated by you. Your explanation must describe '
-                     'why you chose this configuration, never a forecasted value, trend direction, or outcome - '
-                     'none of that has been computed yet when you answer.'),
+                     'number of days). If the intent states an explicit numeric target or goal (e.g. "reach '
+                     '$50,000", "hit 500 units"), set forecast_request.target_value to that number; otherwise set '
+                     'it to null - never invent, estimate, or derive a target from the data yourself. If the '
+                     'intent asks about a target or goal ("are we on track", "how far from our target") but '
+                     'states no explicit number, set target_requested_without_a_value to true so the analyst can '
+                     'be asked for it directly; otherwise set it to false. This only proposes which columns, '
+                     'horizon and target to use - the forecast itself, its accuracy, its comparison to a naive '
+                     'baseline, any trend/seasonality analysis, and any target-gap arithmetic are always computed '
+                     'separately and deterministically after this response, never estimated by you. Your '
+                     'explanation must describe why you chose this configuration, never a forecasted value, trend '
+                     'direction, outcome, or target comparison - none of that has been computed yet when you '
+                     'answer.'),
     }[request.kind]
     focus = ""
     if request.selected_operation:
@@ -343,8 +358,10 @@ async def propose(request: WorkspaceProposalRequest, http_request: Request) -> W
             return WorkspaceProposalResponse(kind=request.kind, provider="ollama", model=payload["model"], explanation=explanation, evidence=evidence,
                                              chart_spec=spec, chart_preview=chart_preview)
         if request.kind == "forecast":
+            target_requested_without_a_value = bool(candidate.get("target_requested_without_a_value", False))
             if candidate.get("forecast_request") is None:
-                return WorkspaceProposalResponse(kind=request.kind, provider="ollama", model=payload["model"], explanation=explanation, evidence=evidence)
+                return WorkspaceProposalResponse(kind=request.kind, provider="ollama", model=payload["model"], explanation=explanation, evidence=evidence,
+                                                 target_requested_without_a_value=target_requested_without_a_value)
             try:
                 forecast_request = ForecastRequest.model_validate(candidate["forecast_request"])
             except ValidationError as error:
@@ -364,7 +381,8 @@ async def propose(request: WorkspaceProposalRequest, http_request: Request) -> W
                 # dataset-state conflict.
                 raise ValueError(f"Model-proposed forecast could not run: {error.detail}") from error
             return WorkspaceProposalResponse(kind=request.kind, provider="ollama", model=payload["model"], explanation=explanation, evidence=evidence,
-                                             forecast_request=forecast_request, forecast_result=forecast_result)
+                                             forecast_request=forecast_request, forecast_result=forecast_result,
+                                             target_requested_without_a_value=target_requested_without_a_value)
         sql = candidate["sql_draft"]
         if not isinstance(sql, str) or len(sql) > 50_000:
             raise ValueError("Model SQL must be a bounded text query.")

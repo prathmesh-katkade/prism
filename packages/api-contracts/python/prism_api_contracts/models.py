@@ -1043,6 +1043,11 @@ class WorkspaceProposalResponse(ContractModel):
     # controls use), never from the model's own claims.
     forecast_request: Optional["ForecastRequest"] = None
     forecast_result: Optional["ForecastResult"] = None
+    # True only when the intent asked about a target/goal but gave no
+    # explicit number - distinct from not mentioning a target at all, so
+    # the UI can prompt for the missing number specifically rather than
+    # silently proceeding without target analysis.
+    target_requested_without_a_value: bool = False
 
 
 class BoxStats(ContractModel):
@@ -1228,6 +1233,37 @@ class ForecastRequest(ContractModel):
     datetime_col: str = Field(min_length=1)
     numeric_col: str = Field(min_length=1)
     horizon: int = Field(default=12, ge=1, le=365)
+    # Optional, and deliberately a single cumulative figure over the whole
+    # horizon - "a cumulative three-month target compared against cumulative
+    # sales, not the final month's forecast alone." Omitting it is a normal,
+    # fully supported path: forecasting proceeds without target analysis.
+    target_value: Optional[float] = None
+
+
+class ForecastTrendSeasonality(ContractModel):
+    """Reuses decompose_series()/decomposition_verdict() exactly - the same
+    deterministic computation Decompose mode uses - never a second,
+    parallel implementation. Absent (not zero/empty) when the series has no
+    standard seasonal cycle or not enough history for one; the UI must not
+    invent a verdict in that case."""
+    seasonal_period: int = Field(ge=1)
+    trend_strength: float = Field(ge=0, le=1)
+    seasonal_strength: float = Field(ge=0, le=1)
+    verdict: str = Field(min_length=1)
+
+
+class ForecastTargetGap(ContractModel):
+    """Pure arithmetic: cumulative_forecast is the SUM of every point in
+    `forecast` (the full horizon), never a single period's value - the
+    defect this type exists to prevent is comparing a monthly target
+    against one month's forecast instead of the sum of all of them."""
+    target_value: float
+    cumulative_forecast: float
+    gap: float  # target_value - cumulative_forecast; positive means short of target
+    on_track: bool
+    horizon_start: datetime
+    horizon_end: datetime
+    note: str = Field(min_length=1)
 
 
 class ForecastResult(ContractModel):
@@ -1243,6 +1279,8 @@ class ForecastResult(ContractModel):
     caveat: str = Field(min_length=1)
     warnings: list[str] = Field(default_factory=list)
     provenance: OverviewProvenance
+    trend_seasonality: Optional[ForecastTrendSeasonality] = None
+    target_gap: Optional[ForecastTargetGap] = None
 
 
 class DecomposeRequest(ContractModel):

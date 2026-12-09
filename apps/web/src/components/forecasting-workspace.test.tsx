@@ -123,6 +123,48 @@ describe("Forecasting workspace", () => {
     expect(screen.getByText(/filled by interpolation/)).toBeInTheDocument();
   });
 
+  it("shows the target gap and trend/seasonality when the backend provides them", async () => {
+    const withTargetAndTrend = {
+      ...forecastResult,
+      trend_seasonality: { seasonal_period: 7, trend_strength: 0.6, seasonal_strength: 0.4, verdict: "Trend strength: 0.60 (moderate). Seasonal strength: 0.40 (moderate)." },
+      target_gap: { target_value: 100, cumulative_forecast: 48, gap: 52, on_track: false, horizon_start: "2026-01-03T00:00:00Z", horizon_end: "2026-01-05T00:00:00Z", note: "Compares the stated target against the SUM of all 3 forecast periods, not any single period's value." },
+    };
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(profile);
+      if (path.endsWith("/forecast")) return json(withTargetAndTrend);
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("Trend & seasonality")).toBeInTheDocument());
+    expect(screen.getByText(withTargetAndTrend.trend_seasonality.verdict)).toBeInTheDocument();
+    expect(screen.getByText("Short of target")).toBeInTheDocument();
+    expect(screen.getByText(withTargetAndTrend.target_gap.note)).toBeInTheDocument();
+  });
+
+  it("entering a target re-forecasts and includes it in the request", async () => {
+    const requestedTargets: unknown[] = [];
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(profile);
+      if (path.endsWith("/forecast")) {
+        const body = JSON.parse(String(init?.body)) as { target_value?: number };
+        requestedTargets.push(body.target_value);
+        return json(forecastResult);
+      }
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(requestedTargets).toContain(undefined)); // initial auto-run: no target set
+
+    fireEvent.change(screen.getByLabelText(/Target \(optional/), { target: { value: "500" } });
+    fireEvent.blur(screen.getByLabelText(/Target \(optional/));
+
+    await waitFor(() => expect(requestedTargets).toContain(500));
+  });
+
   it("shows whether the model beat a naive baseline on its own holdout, in both directions", async () => {
     const beatsNaiveResult = { ...forecastResult, metrics: { ...forecastResult.metrics, naive_method: "naive (repeats the last observed value)", naive_mae: 3.0, naive_rmse: 3.5, naive_mape: null, beats_naive: true } };
     const fetchMock = vi.fn(async (input: string | URL) => {

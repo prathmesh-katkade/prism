@@ -226,6 +226,65 @@ def test_holdout_split_never_fits_on_the_held_out_timestamps(monkeypatch) -> Non
     assert train_index[-1] < pd.Timestamp(metrics["holdout_start"])
 
 
+def test_target_gap_compares_against_the_cumulative_forecast_not_the_final_period() -> None:
+    # The defect this guards against: comparing a 3-period target against
+    # forecast[-1] (the last period alone) instead of sum(forecast) - the
+    # "cumulative three-month target vs. cumulative sales, not the final
+    # month's forecast" requirement, verified with real numbers.
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": 100.0})
+    body = response.json()
+    forecast_values = [point["value"] for point in body["forecast"]]
+    expected_cumulative = sum(forecast_values)
+    assert expected_cumulative != forecast_values[-1]  # sanity: the bug this guards against would be visibly wrong
+    gap = body["target_gap"]
+    assert gap is not None
+    assert abs(gap["cumulative_forecast"] - expected_cumulative) < 1e-6
+    assert abs(gap["gap"] - (100.0 - expected_cumulative)) < 1e-6
+    assert gap["target_value"] == 100.0
+    assert gap["horizon_start"][:10] == body["forecast"][0]["timestamp"][:10]
+    assert gap["horizon_end"][:10] == body["forecast"][-1]["timestamp"][:10]
+
+
+def test_target_gap_reports_on_track_correctly_in_both_directions() -> None:
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    low_target = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": 1.0}).json()
+    assert low_target["target_gap"]["on_track"] is True  # trivially easy target
+    high_target = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": 1_000_000.0}).json()
+    assert high_target["target_gap"]["on_track"] is False  # trivially impossible target
+
+
+def test_target_gap_is_absent_without_a_stated_target() -> None:
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3})
+    assert response.json()["target_gap"] is None
+
+
+def test_trend_seasonality_reuses_decompose_series_and_is_absent_when_unsupported() -> None:
+    # FORECAST_CSV (10 points, non-seasonal) has too little history for any
+    # standard cycle - trend_seasonality must be absent (None), not a faked
+    # or zeroed-out verdict.
+    client = TestClient(create_app())
+    short_dataset = _dataset(client, FORECAST_CSV)
+    short_result = client.post(f"/api/v1/forecasting/datasets/{short_dataset}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3}).json()
+    assert short_result["trend_seasonality"] is None
+
+    # DECOMPOSE_CSV (28 days = 4 weekly cycles) supports weekly decomposition -
+    # cross-check against the real decompose_series()/decomposition_verdict()
+    # output for the exact same series, not just "is present".
+    seasonal_dataset = _dataset(client, DECOMPOSE_CSV)
+    forecast_body = client.post(f"/api/v1/forecasting/datasets/{seasonal_dataset}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3}).json()
+    decompose_body = client.post(f"/api/v1/forecasting/datasets/{seasonal_dataset}/decompose", json={"datetime_col": "date", "numeric_col": "revenue"}).json()
+    assert forecast_body["trend_seasonality"] is not None
+    assert forecast_body["trend_seasonality"]["seasonal_period"] == decompose_body["seasonal_period"]
+    assert forecast_body["trend_seasonality"]["trend_strength"] == decompose_body["trend_strength"]
+    assert forecast_body["trend_seasonality"]["seasonal_strength"] == decompose_body["seasonal_strength"]
+    assert forecast_body["trend_seasonality"]["verdict"] == decompose_body["verdict"]
+
+
 def test_forecast_omits_metrics_gracefully_when_history_is_too_short_for_a_holdout() -> None:
     # Exactly MIN_HISTORY_POINTS: a holdout would leave fewer than the minimum to fit on.
     csv = _daily_csv("2026-01-01", [float(i) for i in range(8)])

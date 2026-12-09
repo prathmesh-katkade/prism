@@ -1641,6 +1641,7 @@ export interface ForecastRequest {
   datetime_col: string;
   numeric_col: string;
   horizon?: number;
+  target_value?: number;
 }
 
 export interface ForecastResult {
@@ -1656,6 +1657,25 @@ export interface ForecastResult {
   caveat: string;
   warnings?: string[];
   provenance: OverviewProvenance;
+  trend_seasonality?: ForecastTrendSeasonality;
+  target_gap?: ForecastTargetGap;
+}
+
+export interface ForecastTargetGap {
+  target_value: number;
+  cumulative_forecast: number;
+  gap: number;
+  on_track: boolean;
+  horizon_start: string;
+  horizon_end: string;
+  note: string;
+}
+
+export interface ForecastTrendSeasonality {
+  seasonal_period: number;
+  trend_strength: number;
+  seasonal_strength: number;
+  verdict: string;
 }
 
 export interface FreshnessAssessment {
@@ -2574,6 +2594,7 @@ export interface WorkspaceProposalResponse {
   sql_draft?: string;
   forecast_request?: ForecastRequest;
   forecast_result?: ForecastResult;
+  target_requested_without_a_value?: boolean;
 }
 
 export interface ApiTransport {

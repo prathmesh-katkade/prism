@@ -56,7 +56,7 @@ def test_forecast_proposal_runs_the_real_deterministic_forecast_from_model_chose
     assert result.status_code == 200
     body = result.json()
     assert body["provider"] == "ollama"
-    assert body["forecast_request"] == {"datetime_col": "date", "numeric_col": "revenue", "horizon": 3}
+    assert body["forecast_request"] == {"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": None}
     assert body["forecast_result"]["horizon"] == 3
     assert len(body["forecast_result"]["forecast"]) == 3
     assert body["forecast_result"]["provenance"]["dataset_revision"] == 0
@@ -66,6 +66,47 @@ def test_forecast_proposal_runs_the_real_deterministic_forecast_from_model_chose
     manual = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3})
     assert manual.json()["forecast"] == body["forecast_result"]["forecast"]
     assert manual.json()["metrics"] == body["forecast_result"]["metrics"]
+
+
+def test_forecast_proposal_extracts_an_explicit_numeric_target_and_computes_a_real_gap(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("PRISM_AI_PROVIDER", "ollama")
+    client = TestClient(create_app())
+    dataset_id = _forecast_source(client)
+    _mock_ollama(monkeypatch, lambda *_a, **_k: _model_response({
+        "explanation": "date and revenue, with the stated $400 target.",
+        "forecast_request": {"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": 400.0},
+        "target_requested_without_a_value": False,
+    }))
+    result = client.post("/api/v1/workspace-proposals", json={"kind": "forecast", "dataset_id": dataset_id, "intent": "Forecast revenue for 3 days, are we on track to hit $400?"})
+    assert result.status_code == 200
+    body = result.json()
+    assert body["forecast_request"]["target_value"] == 400.0
+    assert body["forecast_result"]["target_gap"] is not None
+    assert body["forecast_result"]["target_gap"]["target_value"] == 400.0
+    # The gap must be real arithmetic against the real forecast, not anything the model stated.
+    expected_cumulative = sum(point["value"] for point in body["forecast_result"]["forecast"])
+    assert abs(body["forecast_result"]["target_gap"]["cumulative_forecast"] - expected_cumulative) < 1e-6
+    assert body["target_requested_without_a_value"] is False
+
+
+def test_forecast_proposal_flags_a_target_mentioned_without_a_number(monkeypatch: MonkeyPatch) -> None:
+    # "Are we on track" with no stated figure: forecasting still proceeds
+    # (target analysis is optional), but the analyst is told a number is
+    # needed, rather than target analysis silently never happening.
+    monkeypatch.setenv("PRISM_AI_PROVIDER", "ollama")
+    client = TestClient(create_app())
+    dataset_id = _forecast_source(client)
+    _mock_ollama(monkeypatch, lambda *_a, **_k: _model_response({
+        "explanation": "date and revenue look right, but no target figure was given.",
+        "forecast_request": {"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": None},
+        "target_requested_without_a_value": True,
+    }))
+    result = client.post("/api/v1/workspace-proposals", json={"kind": "forecast", "dataset_id": dataset_id, "intent": "Forecast revenue, are we on track to hit our target?"})
+    assert result.status_code == 200
+    body = result.json()
+    assert body["forecast_request"]["target_value"] is None
+    assert body["forecast_result"]["target_gap"] is None
+    assert body["target_requested_without_a_value"] is True
 
 
 def test_forecast_proposal_declines_with_explanation_only_when_configuration_is_ambiguous(monkeypatch: MonkeyPatch) -> None:

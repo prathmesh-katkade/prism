@@ -35,6 +35,8 @@ from prism_api_contracts import (
     ForecastPoint,
     ForecastRequest,
     ForecastResult,
+    ForecastTargetGap,
+    ForecastTrendSeasonality,
     OverviewProvenance,
 )
 from prism_overview_analytics import ANALYTICS_SERVICE_VERSION
@@ -316,15 +318,57 @@ def execute_forecast(stored: StoredDataset, request: ForecastRequest) -> Forecas
     forecast_points = [ForecastPoint(timestamp=index, value=float(row["forecast"])) for index, row in forecast_df.iterrows()]
     intervals = [ForecastInterval(timestamp=index, lower=float(row["lower"]), upper=float(row["upper"])) for index, row in forecast_df.iterrows()]
 
+    # Reuses decompose_series()/decomposition_verdict() exactly - Decompose mode's own
+    # functions, not a second implementation - so "explain the trend and seasonality"
+    # answers with the identical computation a manual Decompose run would give for this
+    # series. Absent, not faked, when the series has no standard cycle or not enough
+    # history for one (can_decompose's own two-full-cycle requirement).
+    trend_seasonality = None
+    can_decompose_ok, _ = can_decompose(series, freq)
+    if can_decompose_ok:
+        decomposition = decompose_series(series, freq)
+        if "error" not in decomposition:
+            trend_seasonality = ForecastTrendSeasonality(
+                seasonal_period=decomposition["seasonal_period"], trend_strength=decomposition["trend_strength"],
+                seasonal_strength=decomposition["seasonal_strength"], verdict=decomposition_verdict(decomposition),
+            )
+
+    target_gap = _target_gap(request.target_value, forecast_points)
+
     forecast_result = ForecastResult(
         datetime_col=request.datetime_col, numeric_col=request.numeric_col, frequency=freq,
         model_used=result["model_used"], horizon=request.horizon, observed=observed,
         forecast=forecast_points, intervals=intervals, metrics=metrics,
         caveat=forecast_caveat(len(series), request.horizon, result["model_used"]), warnings=warnings,
-        provenance=_provenance(stored, "forecast", {"datetime_col": request.datetime_col, "numeric_col": request.numeric_col, "horizon": request.horizon, "frequency": freq, "model_used": result["model_used"], "duplicate_timestamps_merged": duplicates_merged, "missing_periods_interpolated": periods_interpolated}),
+        provenance=_provenance(stored, "forecast", {"datetime_col": request.datetime_col, "numeric_col": request.numeric_col, "horizon": request.horizon, "frequency": freq, "model_used": result["model_used"], "duplicate_timestamps_merged": duplicates_merged, "missing_periods_interpolated": periods_interpolated, "target_value": request.target_value}),
+        trend_seasonality=trend_seasonality, target_gap=target_gap,
     )
     register_forecast(stored, request, forecast_result)
     return forecast_result
+
+
+def _target_gap(target_value: Optional[float], forecast_points: list[ForecastPoint]) -> Optional[ForecastTargetGap]:
+    """Pure arithmetic, computed once here and nowhere else: the SUM of every
+    point in the forecast (the full horizon), never a single period's value
+    - "a cumulative three-month target must be compared with cumulative
+    sales, not the final month's forecast." No model, no probability, no
+    causal claim - just target_value - cumulative_forecast.
+    """
+    if target_value is None or not forecast_points:
+        return None
+    cumulative_forecast = sum(point.value for point in forecast_points)
+    gap = target_value - cumulative_forecast
+    horizon_start, horizon_end = forecast_points[0].timestamp, forecast_points[-1].timestamp
+    return ForecastTargetGap(
+        target_value=target_value, cumulative_forecast=cumulative_forecast, gap=gap,
+        on_track=cumulative_forecast >= target_value, horizon_start=horizon_start, horizon_end=horizon_end,
+        note=(
+            f"Compares the stated target against the SUM of all {len(forecast_points)} forecast "
+            f"periods from {horizon_start.date()} to {horizon_end.date()} (cumulative), not any "
+            "single period's value. This is arithmetic against the point forecast, not a "
+            "probability of reaching the target."
+        ),
+    )
 
 
 def can_decompose(series: pd.Series, freq: str) -> tuple[bool, Optional[str]]:
