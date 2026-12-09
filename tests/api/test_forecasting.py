@@ -5,6 +5,7 @@ import io
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from prism_api.forecasting import _naive_baseline
 from prism_api.main import create_app
 
 from modules import forecasting as legacy_forecasting
@@ -133,6 +134,155 @@ def test_forecast_includes_holdout_metrics_when_enough_history_remains() -> None
     assert metrics["holdout_points"] > 0
     assert metrics["mae"] is not None
     assert metrics["rmse"] is not None
+
+
+def test_forecast_metrics_report_a_naive_baseline_the_trending_model_should_beat() -> None:
+    # FORECAST_VALUES is a clean, strong linear trend (10, 12, ..., 28) -- a model that
+    # actually captures the trend should clearly beat "just repeat the last value",
+    # which is what a naive baseline does here (non-seasonal: only 10 points, below the
+    # 2*7=14 needed for weekly seasonality).
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3})
+    metrics = response.json()["metrics"]
+    assert metrics["naive_method"] == "naive (repeats the last observed value)"
+    assert metrics["naive_mae"] is not None
+    assert metrics["naive_rmse"] is not None
+    assert metrics["beats_naive"] is True
+    assert response.json()["warnings"] == []  # no "didn't beat naive" warning when it did
+
+
+def test_naive_baseline_repeats_the_last_value_when_not_seasonal() -> None:
+    train = pd.Series([1.0, 2.0, 3.0, 4.0, 5.0])
+    predicted, method = _naive_baseline(train, periods=3, freq="D")
+    assert list(predicted) == [5.0, 5.0, 5.0]
+    assert "naive" in method and "seasonal" not in method
+
+
+def test_naive_baseline_repeats_the_prior_cycle_when_seasonal() -> None:
+    # Weekly frequency ("D" with 7+ points) -> seasonal_periods=7; the naive forecast for
+    # the next 3 days should be the same weekday's value from exactly one week ago, not a
+    # flat repeat of the single last value.
+    train = pd.Series([float(i) for i in range(14)])  # 0..13, two full weeks
+    predicted, method = _naive_baseline(train, periods=3, freq="D")
+    assert list(predicted) == [7.0, 8.0, 9.0]  # train[7:10], one cycle (7 days) before the forecast window
+    assert "seasonal naive" in method
+
+
+def test_forecast_discloses_merged_duplicate_timestamps_and_interpolated_missing_periods() -> None:
+    # Two rows share 2026-01-03 (averaged into one point) and 2026-01-05 is
+    # entirely absent (a gap on the regular daily grid, filled by
+    # interpolation) -- both are semantics-altering steps prepare_series()
+    # performs silently; this asserts they're disclosed, not just performed.
+    dates = ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-03", "2026-01-04", "2026-01-06", "2026-01-07", "2026-01-08", "2026-01-09", "2026-01-10"]
+    values = [10.0, 11.0, 20.0, 22.0, 13.0, 15.0, 16.0, 17.0, 18.0, 19.0]
+    frame = pd.DataFrame({"date": dates, "revenue": values})
+    buffer = io.StringIO()
+    frame.to_csv(buffer, index=False)
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, buffer.getvalue().encode())
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 2})
+    body = response.json()
+    assert any("averaged together" in warning for warning in body["warnings"])
+    assert any("filled by interpolation" in warning for warning in body["warnings"])
+    assert body["provenance"]["parameters"]["duplicate_timestamps_merged"] == 1
+    assert body["provenance"]["parameters"]["missing_periods_interpolated"] == 1
+
+
+def test_forecast_metrics_report_the_exact_holdout_evaluation_window() -> None:
+    # "Display the evaluation window" means the actual dates, not just a count.
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3})
+    metrics = response.json()["metrics"]
+    holdout = metrics["holdout_points"]
+    expected_dates = pd.date_range("2026-01-01", periods=len(FORECAST_VALUES), freq="D")[-holdout:]
+    assert metrics["holdout_start"][:10] == expected_dates[0].strftime("%Y-%m-%d")
+    assert metrics["holdout_end"][:10] == expected_dates[-1].strftime("%Y-%m-%d")
+
+
+def test_holdout_split_never_fits_on_the_held_out_timestamps(monkeypatch) -> None:
+    # Direct structural proof against leakage: run_forecast (the only place
+    # a model is fit) must receive exactly the training prefix, ending
+    # strictly before the first held-out timestamp -- never the full series,
+    # and never anything from the test window.
+    import prism_api.forecasting as forecasting_module
+
+    captured: dict[str, object] = {}
+    real_run_forecast = forecasting_module.run_forecast
+
+    def spy(series, periods, freq):  # type: ignore[no-untyped-def]
+        captured["train_index"] = series.index
+        return real_run_forecast(series, periods, freq)
+
+    monkeypatch.setattr(forecasting_module, "run_forecast", spy)
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3})
+    metrics = response.json()["metrics"]
+
+    train_index = captured["train_index"]
+    assert len(train_index) == len(FORECAST_VALUES) - metrics["holdout_points"]
+    assert train_index[-1] < pd.Timestamp(metrics["holdout_start"])
+
+
+def test_target_gap_compares_against_the_cumulative_forecast_not_the_final_period() -> None:
+    # The defect this guards against: comparing a 3-period target against
+    # forecast[-1] (the last period alone) instead of sum(forecast) - the
+    # "cumulative three-month target vs. cumulative sales, not the final
+    # month's forecast" requirement, verified with real numbers.
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": 100.0})
+    body = response.json()
+    forecast_values = [point["value"] for point in body["forecast"]]
+    expected_cumulative = sum(forecast_values)
+    assert expected_cumulative != forecast_values[-1]  # sanity: the bug this guards against would be visibly wrong
+    gap = body["target_gap"]
+    assert gap is not None
+    assert abs(gap["cumulative_forecast"] - expected_cumulative) < 1e-6
+    assert abs(gap["gap"] - (100.0 - expected_cumulative)) < 1e-6
+    assert gap["target_value"] == 100.0
+    assert gap["horizon_start"][:10] == body["forecast"][0]["timestamp"][:10]
+    assert gap["horizon_end"][:10] == body["forecast"][-1]["timestamp"][:10]
+
+
+def test_target_gap_reports_on_track_correctly_in_both_directions() -> None:
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    low_target = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": 1.0}).json()
+    assert low_target["target_gap"]["on_track"] is True  # trivially easy target
+    high_target = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": 1_000_000.0}).json()
+    assert high_target["target_gap"]["on_track"] is False  # trivially impossible target
+
+
+def test_target_gap_is_absent_without_a_stated_target() -> None:
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    response = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3})
+    assert response.json()["target_gap"] is None
+
+
+def test_trend_seasonality_reuses_decompose_series_and_is_absent_when_unsupported() -> None:
+    # FORECAST_CSV (10 points, non-seasonal) has too little history for any
+    # standard cycle - trend_seasonality must be absent (None), not a faked
+    # or zeroed-out verdict.
+    client = TestClient(create_app())
+    short_dataset = _dataset(client, FORECAST_CSV)
+    short_result = client.post(f"/api/v1/forecasting/datasets/{short_dataset}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3}).json()
+    assert short_result["trend_seasonality"] is None
+
+    # DECOMPOSE_CSV (28 days = 4 weekly cycles) supports weekly decomposition -
+    # cross-check against the real decompose_series()/decomposition_verdict()
+    # output for the exact same series, not just "is present".
+    seasonal_dataset = _dataset(client, DECOMPOSE_CSV)
+    forecast_body = client.post(f"/api/v1/forecasting/datasets/{seasonal_dataset}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3}).json()
+    decompose_body = client.post(f"/api/v1/forecasting/datasets/{seasonal_dataset}/decompose", json={"datetime_col": "date", "numeric_col": "revenue"}).json()
+    assert forecast_body["trend_seasonality"] is not None
+    assert forecast_body["trend_seasonality"]["seasonal_period"] == decompose_body["seasonal_period"]
+    assert forecast_body["trend_seasonality"]["trend_strength"] == decompose_body["trend_strength"]
+    assert forecast_body["trend_seasonality"]["seasonal_strength"] == decompose_body["seasonal_strength"]
+    assert forecast_body["trend_seasonality"]["verdict"] == decompose_body["verdict"]
 
 
 def test_forecast_omits_metrics_gracefully_when_history_is_too_short_for_a_holdout() -> None:

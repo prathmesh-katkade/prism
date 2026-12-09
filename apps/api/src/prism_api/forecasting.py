@@ -35,6 +35,8 @@ from prism_api_contracts import (
     ForecastPoint,
     ForecastRequest,
     ForecastResult,
+    ForecastTargetGap,
+    ForecastTrendSeasonality,
     OverviewProvenance,
 )
 from prism_overview_analytics import ANALYTICS_SERVICE_VERSION
@@ -88,25 +90,35 @@ def _infer_seasonal_periods(freq: str) -> int:
     return _SEASONAL_PERIODS_BY_FREQ.get(base, 0)
 
 
-def prepare_series(frame: pd.DataFrame, datetime_col: str, numeric_col: str) -> tuple[Optional[pd.Series], Optional[str], Optional[str]]:
+def prepare_series(frame: pd.DataFrame, datetime_col: str, numeric_col: str) -> tuple[Optional[pd.Series], Optional[str], Optional[str], int, int]:
     """Build a clean, regularly-spaced time series ready for forecasting.
 
-    Direct port of modules/forecasting.py::prepare_series. Returns (series, freq, error).
+    Direct port of modules/forecasting.py::prepare_series, plus two counts the
+    legacy port never surfaced: how many input rows collapsed into fewer
+    distinct timestamps via averaging, and how many regular-grid periods had
+    no observation at all and were filled by interpolation. Both changes are
+    real, semantics-altering steps (an average is not the same as an
+    observation; an interpolated value was never measured) -- "never
+    silently change data semantics" requires disclosing them, not just
+    performing them correctly.
+
+    Returns (series, freq, error, duplicate_timestamps_merged, missing_periods_interpolated).
     """
     clean = frame[[datetime_col, numeric_col]].dropna()
     if clean.empty:
-        return None, None, "No non-null paired values in the selected columns."
+        return None, None, "No non-null paired values in the selected columns.", 0, 0
 
     if not pd.api.types.is_datetime64_any_dtype(clean[datetime_col]):
         clean = clean.copy()
         clean[datetime_col] = pd.to_datetime(clean[datetime_col], errors="coerce", format="mixed")
         clean = clean.dropna(subset=[datetime_col])
         if clean.empty:
-            return None, None, f"Could not parse any values in {datetime_col!r} as dates."
+            return None, None, f"Could not parse any values in {datetime_col!r} as dates.", 0, 0
 
     series = clean.groupby(datetime_col)[numeric_col].mean().sort_index()
+    duplicate_timestamps_merged = len(clean) - len(series)
     if len(series) < MIN_HISTORY_POINTS:
-        return None, None, f"Only {len(series)} distinct timestamps found — need at least {MIN_HISTORY_POINTS} to forecast."
+        return None, None, f"Only {len(series)} distinct timestamps found — need at least {MIN_HISTORY_POINTS} to forecast.", duplicate_timestamps_merged, 0
 
     freq = pd.infer_freq(series.index)
     if freq is None:
@@ -122,18 +134,29 @@ def prepare_series(frame: pd.DataFrame, datetime_col: str, numeric_col: str) -> 
 
     freq = _canonicalize_frequency(freq)
 
-    series = series.asfreq(freq).interpolate(limit_direction="both")
-    return series, freq, None
+    resampled = series.asfreq(freq)
+    missing_periods_interpolated = int(resampled.isna().sum())
+    series = resampled.interpolate(limit_direction="both")
+    return series, freq, None, duplicate_timestamps_merged, missing_periods_interpolated
 
 
-def _require_series(stored: StoredDataset, datetime_col: str, numeric_col: str) -> tuple[pd.Series, str]:
+def _require_series(stored: StoredDataset, datetime_col: str, numeric_col: str) -> tuple[pd.Series, str, int, int]:
     for column in (datetime_col, numeric_col):
         if column not in stored.frame.columns:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Column {column!r} is not in the active dataset.")
-    series, freq, error = prepare_series(stored.frame, datetime_col, numeric_col)
+    series, freq, error, duplicates_merged, periods_interpolated = prepare_series(stored.frame, datetime_col, numeric_col)
     if series is None or freq is None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=error or "This series could not be prepared for forecasting.")
-    return series, freq
+    return series, freq, duplicates_merged, periods_interpolated
+
+
+def _data_treatment_warnings(duplicates_merged: int, periods_interpolated: int) -> list[str]:
+    warnings: list[str] = []
+    if duplicates_merged > 0:
+        warnings.append(f"{duplicates_merged} row(s) shared a timestamp with another row and were averaged together into a single point per timestamp.")
+    if periods_interpolated > 0:
+        warnings.append(f"{periods_interpolated} period(s) on the regular time grid had no observation and were filled by interpolation, not measured.")
+    return warnings
 
 
 def run_forecast(series: pd.Series, periods: int, freq: str) -> dict[str, Any]:
@@ -188,6 +211,29 @@ def forecast_caveat(n_history: int, periods: int, model_used: str) -> str:
     )
 
 
+def _mean_abs_pct_error(predicted: "np.ndarray[Any, Any]", actual: "np.ndarray[Any, Any]") -> Optional[float]:
+    if not np.all(actual != 0):
+        return None
+    return float(np.mean(np.abs((predicted - actual) / actual))) * 100
+
+
+def _naive_baseline(train: pd.Series, periods: int, freq: str) -> tuple["np.ndarray[Any, Any]", str]:
+    """The trivial forecast a model must beat to justify its own complexity: repeat the
+    last observed value (naive), or — once there's a full seasonal cycle of history — the
+    value from exactly one cycle ago for each step (seasonal naive), the standard baseline
+    pair for this kind of comparison. Never itself presented as *the* forecast.
+    """
+    # Matches run_forecast()'s own use_seasonal gate exactly (>= 2 full cycles, not just
+    # one) -- otherwise this baseline could claim seasonality the real model itself
+    # wasn't willing to assume, making the comparison between them unfair.
+    seasonal_periods = _infer_seasonal_periods(freq)
+    if seasonal_periods >= 2 and len(train) >= 2 * seasonal_periods:
+        last_cycle = train.to_numpy()[-seasonal_periods:]
+        reps = int(np.ceil(periods / seasonal_periods))
+        return np.tile(last_cycle, reps)[:periods], f"seasonal naive (repeats the value from {seasonal_periods} period(s) ago)"
+    return np.full(periods, train.iloc[-1]), "naive (repeats the last observed value)"
+
+
 def _holdout_metrics(series: pd.Series, freq: str) -> ForecastMetrics:
     """A single train/test holdout — never presented as the forecast itself, only as a
     diagnostic of how this method performed on this series' own recent history. Reuses
@@ -208,11 +254,23 @@ def _holdout_metrics(series: pd.Series, freq: str) -> ForecastMetrics:
     errors = predicted - actual
     mae = float(np.mean(np.abs(errors)))
     rmse = float(np.sqrt(np.mean(errors**2)))
-    mape = float(np.mean(np.abs(errors / actual))) * 100 if np.all(actual != 0) else None
+    mape = _mean_abs_pct_error(predicted, actual)
     note = "Computed by fitting on all but the last {} point(s) and forecasting them, then comparing to what actually happened.".format(holdout)
     if mape is None:
         note += " MAPE is not shown because the holdout window includes a zero actual value (division by zero)."
-    return ForecastMetrics(mae=mae, rmse=rmse, mape=mape, holdout_points=holdout, note=note)
+
+    naive_predicted, naive_method = _naive_baseline(train, holdout, freq)
+    naive_errors = naive_predicted - actual
+    naive_mae = float(np.mean(np.abs(naive_errors)))
+    naive_rmse = float(np.sqrt(np.mean(naive_errors**2)))
+    naive_mape = _mean_abs_pct_error(naive_predicted, actual)
+
+    return ForecastMetrics(
+        mae=mae, rmse=rmse, mape=mape, holdout_points=holdout, note=note,
+        naive_method=naive_method, naive_mae=naive_mae, naive_rmse=naive_rmse, naive_mape=naive_mape,
+        beats_naive=rmse < naive_rmse,
+        holdout_start=test.index[0].to_pydatetime(), holdout_end=test.index[-1].to_pydatetime(),
+    )
 
 
 def _provenance(stored: StoredDataset, method: str, parameters: dict[str, Any]) -> OverviewProvenance:
@@ -236,31 +294,81 @@ def execute_forecast(stored: StoredDataset, request: ForecastRequest) -> Forecas
     """The route handler's actual work, extracted so Phase 8F's reproduction service can
     call it against an explicit (possibly historical) ``StoredDataset`` - the route itself
     always resolves the current one; a rerun may deliberately target an older revision."""
-    series, freq = _require_series(stored, request.datetime_col, request.numeric_col)
+    series, freq, duplicates_merged, periods_interpolated = _require_series(stored, request.datetime_col, request.numeric_col)
 
     result = run_forecast(series, request.horizon, freq)
     if "error" in result:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=result["error"])
 
     forecast_df = result["forecast"]
-    warnings = [result["warning"]] if result["warning"] else []
+    warnings = _data_treatment_warnings(duplicates_merged, periods_interpolated)
+    if result["warning"]:
+        warnings.append(result["warning"])
     metrics = _holdout_metrics(series, freq)
     if metrics.note and metrics.holdout_points == 0:
         warnings.append(metrics.note)
+    elif metrics.beats_naive is False:
+        warnings.append(
+            f"On its own holdout, {result['model_used']} did not beat a {metrics.naive_method} baseline "
+            f"(RMSE {metrics.rmse:.3g} vs. {metrics.naive_rmse:.3g}) — treat this forecast with extra "
+            "skepticism; the simplest possible guess performed at least as well on recent history."
+        )
 
     observed = _points(series.iloc[-MAX_OBSERVED_POINTS:])
     forecast_points = [ForecastPoint(timestamp=index, value=float(row["forecast"])) for index, row in forecast_df.iterrows()]
     intervals = [ForecastInterval(timestamp=index, lower=float(row["lower"]), upper=float(row["upper"])) for index, row in forecast_df.iterrows()]
+
+    # Reuses decompose_series()/decomposition_verdict() exactly - Decompose mode's own
+    # functions, not a second implementation - so "explain the trend and seasonality"
+    # answers with the identical computation a manual Decompose run would give for this
+    # series. Absent, not faked, when the series has no standard cycle or not enough
+    # history for one (can_decompose's own two-full-cycle requirement).
+    trend_seasonality = None
+    can_decompose_ok, _ = can_decompose(series, freq)
+    if can_decompose_ok:
+        decomposition = decompose_series(series, freq)
+        if "error" not in decomposition:
+            trend_seasonality = ForecastTrendSeasonality(
+                seasonal_period=decomposition["seasonal_period"], trend_strength=decomposition["trend_strength"],
+                seasonal_strength=decomposition["seasonal_strength"], verdict=decomposition_verdict(decomposition),
+            )
+
+    target_gap = _target_gap(request.target_value, forecast_points)
 
     forecast_result = ForecastResult(
         datetime_col=request.datetime_col, numeric_col=request.numeric_col, frequency=freq,
         model_used=result["model_used"], horizon=request.horizon, observed=observed,
         forecast=forecast_points, intervals=intervals, metrics=metrics,
         caveat=forecast_caveat(len(series), request.horizon, result["model_used"]), warnings=warnings,
-        provenance=_provenance(stored, "forecast", {"datetime_col": request.datetime_col, "numeric_col": request.numeric_col, "horizon": request.horizon, "frequency": freq, "model_used": result["model_used"]}),
+        provenance=_provenance(stored, "forecast", {"datetime_col": request.datetime_col, "numeric_col": request.numeric_col, "horizon": request.horizon, "frequency": freq, "model_used": result["model_used"], "duplicate_timestamps_merged": duplicates_merged, "missing_periods_interpolated": periods_interpolated, "target_value": request.target_value}),
+        trend_seasonality=trend_seasonality, target_gap=target_gap,
     )
     register_forecast(stored, request, forecast_result)
     return forecast_result
+
+
+def _target_gap(target_value: Optional[float], forecast_points: list[ForecastPoint]) -> Optional[ForecastTargetGap]:
+    """Pure arithmetic, computed once here and nowhere else: the SUM of every
+    point in the forecast (the full horizon), never a single period's value
+    - "a cumulative three-month target must be compared with cumulative
+    sales, not the final month's forecast." No model, no probability, no
+    causal claim - just target_value - cumulative_forecast.
+    """
+    if target_value is None or not forecast_points:
+        return None
+    cumulative_forecast = sum(point.value for point in forecast_points)
+    gap = target_value - cumulative_forecast
+    horizon_start, horizon_end = forecast_points[0].timestamp, forecast_points[-1].timestamp
+    return ForecastTargetGap(
+        target_value=target_value, cumulative_forecast=cumulative_forecast, gap=gap,
+        on_track=cumulative_forecast >= target_value, horizon_start=horizon_start, horizon_end=horizon_end,
+        note=(
+            f"Compares the stated target against the SUM of all {len(forecast_points)} forecast "
+            f"periods from {horizon_start.date()} to {horizon_end.date()} (cumulative), not any "
+            "single period's value. This is arithmetic against the point forecast, not a "
+            "probability of reaching the target."
+        ),
+    )
 
 
 def can_decompose(series: pd.Series, freq: str) -> tuple[bool, Optional[str]]:
@@ -311,7 +419,7 @@ def decomposition_verdict(decomposition: dict[str, Any]) -> str:
 @router.post("/datasets/{dataset_id}/decompose", response_model=DecompositionResult)
 def decompose(dataset_id: str, request: DecomposeRequest) -> DecompositionResult:
     stored = overview_store.get(dataset_id)
-    series, freq = _require_series(stored, request.datetime_col, request.numeric_col)
+    series, freq, duplicates_merged, periods_interpolated = _require_series(stored, request.datetime_col, request.numeric_col)
 
     decomposition = decompose_series(series, freq)
     if "error" in decomposition:
@@ -323,7 +431,7 @@ def decompose(dataset_id: str, request: DecomposeRequest) -> DecompositionResult
         observed=_points(decomposition["observed"].iloc[-MAX_OBSERVED_POINTS:]), trend=_points(decomposition["trend"].iloc[-MAX_OBSERVED_POINTS:]),
         seasonal=_points(decomposition["seasonal"].iloc[-MAX_OBSERVED_POINTS:]), resid=_points(decomposition["resid"].iloc[-MAX_OBSERVED_POINTS:]),
         verdict=decomposition_verdict(decomposition),
-        provenance=_provenance(stored, "decompose", {"datetime_col": request.datetime_col, "numeric_col": request.numeric_col, "frequency": freq}),
+        provenance=_provenance(stored, "decompose", {"datetime_col": request.datetime_col, "numeric_col": request.numeric_col, "frequency": freq, "duplicate_timestamps_merged": duplicates_merged, "missing_periods_interpolated": periods_interpolated}),
     )
 
 
@@ -419,7 +527,7 @@ def changepoint_verdict(result: dict[str, Any]) -> str:
 @router.post("/datasets/{dataset_id}/changepoints", response_model=ChangepointResult)
 def changepoints(dataset_id: str, request: ChangepointRequest) -> ChangepointResult:
     stored = overview_store.get(dataset_id)
-    series, freq = _require_series(stored, request.datetime_col, request.numeric_col)
+    series, freq, duplicates_merged, periods_interpolated = _require_series(stored, request.datetime_col, request.numeric_col)
 
     result = detect_changepoints(series, max_changepoints=request.max_changepoints)
     if "error" in result:
@@ -430,7 +538,7 @@ def changepoints(dataset_id: str, request: ChangepointRequest) -> ChangepointRes
     return ChangepointResult(
         datetime_col=request.datetime_col, numeric_col=request.numeric_col, observed=_points(series.iloc[-MAX_OBSERVED_POINTS:]),
         changepoints=findings, n_segments=result["n_segments"], verdict=changepoint_verdict(result),
-        provenance=_provenance(stored, "changepoints", {"datetime_col": request.datetime_col, "numeric_col": request.numeric_col, "frequency": freq, "max_changepoints": request.max_changepoints}),
+        provenance=_provenance(stored, "changepoints", {"datetime_col": request.datetime_col, "numeric_col": request.numeric_col, "frequency": freq, "max_changepoints": request.max_changepoints, "duplicate_timestamps_merged": duplicates_merged, "missing_periods_interpolated": periods_interpolated}),
     )
 
 
@@ -439,7 +547,7 @@ def atlas_action(dataset_id: str, request: AtlasForecastRequest) -> AtlasForecas
     """Atlas explains the deterministic forecast/decomposition/changepoint result; it never
     computes or alters a value, and never presents a forecast as certainty."""
     stored = overview_store.get(dataset_id)
-    series, freq = _require_series(stored, request.datetime_col, request.numeric_col)
+    series, freq, _duplicates_merged, _periods_interpolated = _require_series(stored, request.datetime_col, request.numeric_col)
     uncertainty = "This explanation describes a deterministic time-series computation; it does not establish causation, and Atlas cannot alter the underlying model or its output."
 
     if request.action is AtlasForecastAction.EXPLAIN_METHOD:

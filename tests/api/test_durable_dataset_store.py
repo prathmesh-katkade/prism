@@ -119,3 +119,56 @@ def test_migrating_a_pre_existing_database_without_the_sequence_column_still_wor
     latest = migrated_store.latest()
     assert latest is not None
     assert latest.dataset.dataset_id == uploaded.dataset_id
+
+
+def test_get_serves_a_repeat_read_of_the_same_revision_from_cache_not_the_database(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """get() is called on every Overview profile/rows/Atlas request. Measured
+    against a real 3M-row dataset, re-deserializing frame_json from scratch
+    on every call cost ~24s by itself, every time, forever. Corrupt the
+    stored frame_json directly after the first get() call (bypassing the
+    store entirely, as if the row were now invalid) and confirm a second
+    get() for the exact same revision still returns the original, correct
+    frame -- proving it came from the cache, not a fresh read of the
+    now-broken row."""
+    store = DurableDatasetStore(f"sqlite:///{(tmp_path / 'history.sqlite').as_posix()}")
+    uploaded = store.put(_frame(), "cached.csv", "fp-cached-0000000000000000")
+
+    first_read = store.get(uploaded.dataset_id)
+    assert list(first_read.frame["a"]) == [1, 2, 3]
+
+    with store.engine.begin() as connection:
+        connection.execute(update(_revisions).where(_revisions.c.dataset_id == uploaded.dataset_id).values(frame_json="not valid json at all"))
+
+    second_read = store.get(uploaded.dataset_id)
+    assert list(second_read.frame["a"]) == [1, 2, 3]
+
+
+def test_get_cache_does_not_serve_a_superseded_revision_after_add_revision(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """The cache key is (dataset_id, revision, source_fingerprint) - this
+    dataset's own composite primary key - specifically so a new Clean
+    revision or a revert changes the key and naturally misses the cache
+    instead of serving stale data from before the change."""
+    store = DurableDatasetStore(f"sqlite:///{(tmp_path / 'history.sqlite').as_posix()}")
+    uploaded = store.put(_frame(), "revising.csv", "fp-revising-0000000000000000")
+    store.get(uploaded.dataset_id)  # populate the cache for revision 0
+
+    store.add_revision(uploaded.dataset_id, pd.DataFrame({"a": [9, 9, 9]}), "fp-revising-1111111111111111")
+
+    updated_read = store.get(uploaded.dataset_id)
+    assert list(updated_read.frame["a"]) == [9, 9, 9]
+    assert updated_read.dataset.revision == 1
+
+
+def test_get_cache_is_bounded_in_size(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Each cached frame can be 1+ GB for a real large dataset, so the cache
+    must actually evict, not just be configured to -- verified by exceeding
+    the bound and confirming the oldest entry's cache slot was reused rather
+    than the cache growing without limit."""
+    from prism_api.durable_dataset_store import _FRAME_CACHE_MAX_ENTRIES
+
+    store = DurableDatasetStore(f"sqlite:///{(tmp_path / 'history.sqlite').as_posix()}")
+    for i in range(_FRAME_CACHE_MAX_ENTRIES + 2):
+        dataset = store.put(_frame(), f"item-{i}.csv", f"fp-item-{i:020d}")
+        store.get(dataset.dataset_id)
+
+    assert len(store._frame_cache) <= _FRAME_CACHE_MAX_ENTRIES

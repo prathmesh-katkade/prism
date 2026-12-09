@@ -34,6 +34,11 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
   const [atlas, setAtlas] = useState<AtlasForecastResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [askNote, setAskNote] = useState<string | null>(null);
+  const [targetValue, setTargetValue] = useState<string>("");
+  const [targetRequested, setTargetRequested] = useState(false);
 
   const load = useCallback(async (id: string) => {
     setState("loading"); setError(null);
@@ -51,32 +56,74 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
 
   useEffect(() => { if (datasetId) void load(datasetId); else { setState("empty"); setProfile(null); } }, [datasetId, load]);
 
-  const run = useCallback(async () => {
-    if (!datasetId || !datetimeCol || !numericCol) return;
+  // Accepts explicit overrides so a natural-language proposal can run
+  // immediately with the values it just received, rather than depending on
+  // React state that may not have re-rendered yet (the usual stale-closure
+  // trap) - the manual controls below still work purely from state via the
+  // effect/onBlur handlers, unaffected.
+  const run = useCallback(async (overrides?: { datetimeCol?: string; numericCol?: string; horizon?: number; targetValue?: string; mode?: Mode }) => {
+    const dtCol = overrides?.datetimeCol ?? datetimeCol;
+    const numCol = overrides?.numericCol ?? numericCol;
+    const h = overrides?.horizon ?? horizon;
+    const tVal = overrides?.targetValue ?? targetValue;
+    const activeMode = overrides?.mode ?? mode;
+    if (!datasetId || !dtCol || !numCol) return;
     setRunning(true); setError(null); setAtlas(null);
     setForecastResult(null); setDecompositionResult(null); setChangepointResult(null);
     try {
-      if (mode === "forecast") {
-        const response = await fetch(apiUrl(`/api/v1/forecasting/datasets/${datasetId}/forecast`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ datetime_col: datetimeCol, numeric_col: numericCol, horizon }) });
+      if (activeMode === "forecast") {
+        const parsedTarget = tVal.trim() === "" ? undefined : Number(tVal);
+        const response = await fetch(apiUrl(`/api/v1/forecasting/datasets/${datasetId}/forecast`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ datetime_col: dtCol, numeric_col: numCol, horizon: h, ...(parsedTarget !== undefined && !Number.isNaN(parsedTarget) ? { target_value: parsedTarget } : {}) }) });
         if (!response.ok) throw new Error((await response.json() as { detail?: string }).detail ?? "This series could not be forecast.");
         const body = await response.json() as ForecastResult;
         setForecastResult(body);
         const analyticalObjectId = await newestAnalyticalObjectId(datasetId, "forecast");
-        onSelectContext({ objectId: `forecast:${datetimeCol}:${numericCol}`, label: `Forecast — ${numericCol}`, type: "finding", state: "ready", actions: [{ id: "atlas-explain-method", label: "Ask Atlas to explain" }], metadata: [body.model_used, `${body.horizon} periods ahead`], ...(analyticalObjectId ? { analyticalObjectId } : {}) });
-      } else if (mode === "decompose") {
-        const response = await fetch(apiUrl(`/api/v1/forecasting/datasets/${datasetId}/decompose`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ datetime_col: datetimeCol, numeric_col: numericCol }) });
+        onSelectContext({ objectId: `forecast:${dtCol}:${numCol}`, label: `Forecast — ${numCol}`, type: "finding", state: "ready", actions: [{ id: "atlas-explain-method", label: "Ask Atlas to explain" }], metadata: [body.model_used, `${body.horizon} periods ahead`], ...(analyticalObjectId ? { analyticalObjectId } : {}) });
+      } else if (activeMode === "decompose") {
+        const response = await fetch(apiUrl(`/api/v1/forecasting/datasets/${datasetId}/decompose`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ datetime_col: dtCol, numeric_col: numCol }) });
         if (!response.ok) throw new Error((await response.json() as { detail?: string }).detail ?? "This series could not be decomposed.");
         setDecompositionResult(await response.json() as DecompositionResult);
       } else {
-        const response = await fetch(apiUrl(`/api/v1/forecasting/datasets/${datasetId}/changepoints`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ datetime_col: datetimeCol, numeric_col: numericCol, max_changepoints: maxChangepoints }) });
+        const response = await fetch(apiUrl(`/api/v1/forecasting/datasets/${datasetId}/changepoints`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ datetime_col: dtCol, numeric_col: numCol, max_changepoints: maxChangepoints }) });
         if (!response.ok) throw new Error((await response.json() as { detail?: string }).detail ?? "Changepoint detection could not run.");
         setChangepointResult(await response.json() as ChangepointResult);
       }
     } catch (reason) { setError(reason instanceof Error ? reason.message : "This request failed."); }
     finally { setRunning(false); }
-  }, [datasetId, datetimeCol, numericCol, mode, horizon, maxChangepoints, onSelectContext]);
+  }, [datasetId, datetimeCol, numericCol, mode, horizon, maxChangepoints, targetValue, onSelectContext]);
 
   useEffect(() => { if (datasetId && datetimeCol && numericCol) void run(); }, [datasetId, datetimeCol, numericCol, mode]);
+
+  // Natural-language entry point: the model only ever proposes *which*
+  // columns and horizon to use - setting the same datetimeCol/numericCol/
+  // horizon/mode state the manual controls below set, so the forecast
+  // itself always runs through the one existing effect/run() path below,
+  // identically whether reached by prompt or by hand. It never computes a
+  // forecast value itself; that still only ever comes from run().
+  async function askForecast(intent: string) {
+    if (!datasetId || intent.trim().length < 3) return;
+    setAsking(true); setAskNote(null); setTargetRequested(false); setError(null);
+    try {
+      const response = await fetch(apiUrl("/api/v1/workspace-proposals"), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "forecast", dataset_id: datasetId, intent, expected_revision: profile?.dataset.revision }),
+      });
+      const body = await response.json() as { detail?: string; explanation?: string; provider?: string; forecast_request?: { datetime_col: string; numeric_col: string; horizon: number; target_value: number | null } | null; target_requested_without_a_value?: boolean };
+      if (!response.ok) throw new Error(body.detail ?? "Could not interpret that request.");
+      setAskNote(body.explanation ?? null);
+      setTargetRequested(Boolean(body.target_requested_without_a_value));
+      if (body.forecast_request) {
+        const resolvedTarget = body.forecast_request.target_value !== null && body.forecast_request.target_value !== undefined ? String(body.forecast_request.target_value) : "";
+        setMode("forecast");
+        setDatetimeCol(body.forecast_request.datetime_col);
+        setNumericCol(body.forecast_request.numeric_col);
+        setHorizon(body.forecast_request.horizon);
+        setTargetValue(resolvedTarget);
+        void run({ datetimeCol: body.forecast_request.datetime_col, numericCol: body.forecast_request.numeric_col, horizon: body.forecast_request.horizon, targetValue: resolvedTarget, mode: "forecast" });
+      }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "This request failed."); }
+    finally { setAsking(false); }
+  }
 
   async function askAtlas(action: AtlasForecastAction) {
     if (!datasetId || !datetimeCol || !numericCol) return;
@@ -101,10 +148,17 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
   return <article className="forecasting-workspace three-pane">
     <nav className="forecasting-fields" aria-label="Series selection" tabIndex={0}>
       <div className="section-title"><span className="eyebrow">SERIES</span><h2>{profile.dataset.source_name}</h2></div>
+      <form className="atlas-dock-input" onSubmit={(event) => { event.preventDefault(); void askForecast(prompt); }}>
+        <label>Ask PRISM<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={500} placeholder="e.g. Forecast revenue for the next 3 months" disabled={asking} /></label>
+        <button type="submit" className="btn-primary" disabled={!datasetId || asking || prompt.trim().length < 3}>{asking ? "Interpreting…" : "Ask PRISM"}</button>
+      </form>
+      {askNote ? <aside className="atlas-result" aria-live="polite"><small>{askNote}</small></aside> : null}
       <label>Datetime column<select value={datetimeCol} onChange={(event) => setDatetimeCol(event.target.value)}>{datetimeColumns.length ? datetimeColumns.map((c) => <option key={c.name} value={c.name}>{c.name}</option>) : <option value="">No datetime column detected</option>}</select></label>
       <label>Value column<select value={numericCol} onChange={(event) => setNumericCol(event.target.value)}>{numericColumns.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}</select></label>
       <label>Analysis<select value={mode} onChange={(event) => setMode(event.target.value as Mode)}>{MODES.map((m) => <option key={m} value={m}>{m}</option>)}</select></label>
       {mode === "forecast" ? <label>Horizon (periods)<input type="number" min={1} max={365} value={horizon} onChange={(event) => setHorizon(Number(event.target.value) || 1)} onBlur={() => void run()} /></label> : null}
+      {mode === "forecast" ? <label>Target (optional, cumulative over the horizon)<input type="number" value={targetValue} placeholder="e.g. 400000" onChange={(event) => setTargetValue(event.target.value)} onBlur={() => void run()} /></label> : null}
+      {targetRequested ? <p className="quiet-note">PRISM noticed you asked about a target but didn't give a number — enter one above to see the gap.</p> : null}
       {mode === "changepoints" ? <label>Max changepoints<input type="number" min={1} max={20} value={maxChangepoints} onChange={(event) => setMaxChangepoints(Number(event.target.value) || 1)} onBlur={() => void run()} /></label> : null}
       {!datetimeColumns.length ? <p className="quiet-note">No datetime column was detected in this dataset — Forecasting needs one to build a time series.</p> : null}
     </nav>
@@ -115,6 +169,15 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
         <p className="clean-preview-summary">{forecastResult.model_used}</p>
         <aside className="stat-evidence" aria-live="polite"><strong>Reliability caveat</strong><small>{forecastResult.caveat}</small></aside>
         {(forecastResult.warnings ?? []).length ? <ul className="clean-warnings">{(forecastResult.warnings ?? []).map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}
+        {forecastResult.trend_seasonality ? <aside className="stat-evidence" aria-live="polite"><strong>Trend &amp; seasonality</strong><small>{forecastResult.trend_seasonality.verdict}</small></aside> : null}
+        {forecastResult.target_gap ? <aside className="stat-evidence" aria-live="polite">
+          <strong>Target gap</strong>
+          <small>
+            <span className={`health-pill ${forecastResult.target_gap.on_track ? "good" : "risk"}`}>{forecastResult.target_gap.on_track ? "On track" : "Short of target"}</span>{" "}
+            Cumulative forecast {forecastResult.target_gap.cumulative_forecast.toLocaleString()} vs. target {forecastResult.target_gap.target_value.toLocaleString()} ({forecastResult.target_gap.gap >= 0 ? "short by " : "ahead by "}{Math.abs(forecastResult.target_gap.gap).toLocaleString()}).
+          </small>
+          <small>{forecastResult.target_gap.note}</small>
+        </aside> : null}
       </> : mode === "decompose" && decompositionResult ? <>
         <DecompositionChart result={decompositionResult} />
         <p className="clean-preview-summary">{decompositionResult.verdict}</p>
@@ -126,8 +189,11 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
     <aside className="inspector forecasting-inspector" aria-label="Metrics, provenance, and Atlas">
       {mode === "forecast" && forecastResult ? <dl className="inspector-data">
         <div><dt>Frequency</dt><dd>{forecastResult.frequency}</dd></div>
+        <div><dt>Horizon</dt><dd>{forecastResult.horizon} period(s) ahead</dd></div>
+        {(forecastResult.metrics.holdout_points ?? 0) > 0 ? <div><dt>Evaluated on</dt><dd>{forecastResult.metrics.holdout_points} held-out point(s){forecastResult.metrics.holdout_start && forecastResult.metrics.holdout_end ? ` (${new Date(forecastResult.metrics.holdout_start).toLocaleDateString()} – ${new Date(forecastResult.metrics.holdout_end).toLocaleDateString()})` : ""}</dd></div> : null}
         <div><dt>MAE (holdout)</dt><dd>{forecastResult.metrics.mae !== null && forecastResult.metrics.mae !== undefined ? forecastResult.metrics.mae.toFixed(3) : "—"}</dd></div>
         <div><dt>RMSE (holdout)</dt><dd>{forecastResult.metrics.rmse !== null && forecastResult.metrics.rmse !== undefined ? forecastResult.metrics.rmse.toFixed(3) : "—"}</dd></div>
+        {forecastResult.metrics.beats_naive !== null && forecastResult.metrics.beats_naive !== undefined ? <div><dt>vs. {forecastResult.metrics.naive_method || "naive baseline"}</dt><dd><span className={`health-pill ${forecastResult.metrics.beats_naive ? "good" : "risk"}`}>{forecastResult.metrics.beats_naive ? "Beats it" : "Does not beat it"}</span> <small>(naive RMSE {forecastResult.metrics.naive_rmse?.toFixed(3)})</small></dd></div> : null}
         <div><dt>Revision</dt><dd>{forecastResult.provenance.dataset_revision}</dd></div>
         <div><dt>Source</dt><dd><code>{forecastResult.provenance.source_fingerprint.slice(0, 12)}…</code></dd></div>
       </dl> : mode === "decompose" && decompositionResult ? <dl className="inspector-data">
