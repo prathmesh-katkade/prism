@@ -41,8 +41,8 @@ displace the primary investigation.
 
 | Slice | Content | Status | Effort remaining (estimate) |
 |---|---|---|---|
-| 1 | Complete prompt-to-forecast workflow | **Core done** — validation, naive/seasonal baseline, leakage-free holdout, data-treatment disclosure, evaluation window, NL entry point reusing `/workspace-proposals` (`c1b7957`). Remaining: accuracy-by-horizon breakdown. | 0.5–1 day |
-| 2 | Explanation + goal gap | Decompose/changepoints backend exists and is tested; goal definition (metric/target/deadline/scope), forecast-vs-target arithmetic, and the forecast/arithmetic/scenario/causal distinction are **not implemented**. | 3–5 days (new contract types, new endpoint, new UI panel) |
+| 1 | Complete prompt-to-forecast workflow | **Proven end-to-end against the real local model and a real public dataset** (`a78c96d`) — the exact milestone demonstration prompt succeeds live, including trend/seasonality and a cumulative target gap in the same response. See `HANDOFF.md` for the full transcript. Remaining: accuracy-by-horizon breakdown (small); the model's own horizon-unit translation from vague time phrases ("three months") is imperfect on small local models — documented as a limitation, not blocking. | 0.5 day |
+| 2 | Explanation + goal gap | Trend/seasonality and bare numeric target-gap arithmetic now ship as part of Slice 1's forecast response (`54c2ba3`) — reusing `decompose_series()` exactly, and pure cumulative-sum arithmetic for the gap. **Not yet implemented**: a visible *structured* goal definition (metric/deadline/scope/constraints beyond a bare number), and the explicit forecast/arithmetic/scenario/causal distinction as its own UI concept. | 2–4 days (narrowed from the original 3–5, since the core arithmetic already exists) |
 | 3 | Scenarios + reports | **Not implemented.** Needs a bounded assumption-editing UI, scenario contract, and export covering chart/values/evaluation/gap/assumptions/limitations/repro settings. | 3–5 days, depends on Slice 2's goal contract |
 | 4 | Atlas experience + shared polish | AtlasDockPanel pattern exists for Clean; **not yet extended to Forecasting's investigation** (entry/clarification/history/evidence around the chart-led layout this slice specifies). Shared-component audit not started. | 4–6 days |
 | 5 | Banking demonstration | Not started. Engine reuse should be straightforward given Slice 1's design (any regular time series works); needs a suitable public dataset and compatibility verification. | 1–2 days once Slices 1–2 are stable |
@@ -70,24 +70,32 @@ only (enough for weekly/monthly seasonality, not multi-year trend
 claims); single-country-dominant (mostly UK), so cross-country
 generalization claims would be unsupported.
 
-**Not yet done**: actually downloading, aggregating, and running this
-dataset through the engine end-to-end as the polished demo. That's the
-concrete next step for Slice 1's demonstration requirement.
+**Done**: downloaded, aggregated (to 305 days of net daily revenue,
+disclosed preparation steps), and run end-to-end through the real
+packaged sidecar via the exact milestone demonstration prompt, against
+the real installed local model — see `HANDOFF.md` for the full transcript
+and numbers. **Not yet done**: the user has not personally opened this in
+their own native app window (all proof so far is via isolated test
+instances driven directly, since computer-use/GUI control is unavailable
+in this session).
 
 ## Native build status
 
-See `HANDOFF.md` — **unchanged across all sessions so far**: the user's
-PRISM window has stayed open continuously, so none of this sprint's fixes
-(large-file reliability, forecasting baseline/disclosure/leakage-test/NL
-entry point) have reached the actual desktop app yet. The sidecar binary
-is rebuilt and staged each session; the matching Tauri rebuild is blocked
-by the same running-app file lock every time.
+**First real progress this sprint**: the user's PRISM window was closed
+for part of the fourth session today, which finally unblocked a real
+`npx tauri build` (every prior attempt failed identically with a file
+lock). `app.exe` was rebuilt from source `54c2ba3` and the sidecar from
+`a78c96d` — see `HANDOFF.md` for hashes. The user has not reopened their
+own window since; next session should check and, if still closed, hand
+them the freshly built `target/release/app.exe` directly.
 
 ## CI status
 
-Checked and green at every pushed SHA this sprint except one real failure
-(`1fcd0cf`'s `phase-1-web`, fixed in `5627fb1`, reverified green). See
-`HANDOFF.md` for the exact run URLs.
+Checked and green at every pushed SHA this sprint except two real
+failures, both found and fixed the same session: `1fcd0cf`'s
+`phase-1-web` (fixed in `5627fb1`), and nothing else has failed CI since
+— `a78c96d` (current HEAD) confirmed green. See `HANDOFF.md` for the
+exact run URLs.
 
 See `HANDOFF.md` for the exact resumption command and `BACKLOG.md` for
 deferred items and their tradeoffs.
