@@ -38,6 +38,9 @@ from prism_api_contracts import (
     ForecastTargetGap,
     ForecastTrendSeasonality,
     OverviewProvenance,
+    ScenarioOutcome,
+    ScenarioRequest,
+    ScenarioResult,
 )
 from prism_overview_analytics import ANALYTICS_SERVICE_VERSION
 
@@ -367,6 +370,51 @@ def _target_gap(target_value: Optional[float], forecast_points: list[ForecastPoi
             f"periods from {horizon_start.date()} to {horizon_end.date()} (cumulative), not any "
             "single period's value. This is arithmetic against the point forecast, not a "
             "probability of reaching the target."
+        ),
+    )
+
+
+@router.post("/datasets/{dataset_id}/scenario", response_model=ScenarioResult)
+def scenario(dataset_id: str, request: ScenarioRequest) -> ScenarioResult:
+    return execute_scenario(overview_store.get(dataset_id), request)
+
+
+def execute_scenario(stored: StoredDataset, request: ScenarioRequest) -> ScenarioResult:
+    """Explicit, user-stated what-if adjustments applied to the ordinary forecast -
+    "preserve the original forecast and do not claim causal effects." The baseline is
+    computed exactly once via execute_forecast() (so it is registered/reusable like any
+    other forecast); every outcome is pure arithmetic on top of it (a uniform percentage
+    scale factor), never a separately fitted or re-estimated model, never a probability.
+    """
+    baseline_request = ForecastRequest(
+        datetime_col=request.datetime_col, numeric_col=request.numeric_col,
+        horizon=request.horizon, target_value=request.target_value,
+    )
+    baseline = execute_forecast(stored, baseline_request)
+
+    outcomes = []
+    for pct in request.assumed_change_pcts:
+        factor = 1 + pct / 100
+        scenario_points = [ForecastPoint(timestamp=point.timestamp, value=point.value * factor) for point in baseline.forecast]
+        outcomes.append(ScenarioOutcome(
+            assumed_change_pct=pct, scenario_forecast=scenario_points,
+            target_gap=_target_gap(request.target_value, scenario_points),
+        ))
+
+    required_change_pct_to_hit_target = None
+    if request.target_value is not None:
+        baseline_cumulative = sum(point.value for point in baseline.forecast)
+        if baseline_cumulative != 0:
+            required_change_pct_to_hit_target = (request.target_value - baseline_cumulative) / baseline_cumulative * 100
+
+    return ScenarioResult(
+        baseline=baseline, outcomes=outcomes,
+        required_change_pct_to_hit_target=required_change_pct_to_hit_target,
+        assumptions_note=(
+            "Each scenario applies a single uniform, user-stated percentage adjustment to "
+            "the baseline forecast's points. This is a what-if arithmetic exercise, not a "
+            "prediction that any specific action would cause this change, and not a "
+            "probability of achieving it."
         ),
     )
 

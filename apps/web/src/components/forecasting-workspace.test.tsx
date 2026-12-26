@@ -243,6 +243,62 @@ describe("Forecasting workspace", () => {
     expect(screen.getByLabelText("Value column")).toHaveValue("revenue");
   });
 
+  it("compares scenarios by posting the typed percentages and shows the baseline alongside each outcome", async () => {
+    const scenarioRequests: unknown[] = [];
+    const scenarioResult = {
+      baseline: forecastResult,
+      outcomes: [
+        { assumed_change_pct: 10, scenario_forecast: [{ timestamp: "2026-01-03T00:00:00", value: 15.4 }, { timestamp: "2026-01-04T00:00:00", value: 17.6 }, { timestamp: "2026-01-05T00:00:00", value: 19.8 }], target_gap: null },
+        { assumed_change_pct: -10, scenario_forecast: [{ timestamp: "2026-01-03T00:00:00", value: 12.6 }, { timestamp: "2026-01-04T00:00:00", value: 14.4 }, { timestamp: "2026-01-05T00:00:00", value: 16.2 }], target_gap: null },
+      ],
+      required_change_pct_to_hit_target: null,
+      assumptions_note: "Each scenario applies a single uniform, user-stated percentage adjustment to the baseline forecast's points. This is a what-if arithmetic exercise, not a prediction that any specific action would cause this change, and not a probability of achieving it.",
+    };
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(profile);
+      if (path.endsWith("/forecast")) return json(forecastResult);
+      if (path.endsWith("/scenario")) { scenarioRequests.push(JSON.parse(String(init?.body))); return json(scenarioResult); }
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("Exponential Smoothing (ETS)")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText(/Assumed changes/), { target: { value: "+10, -10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Compare scenarios" }));
+
+    await waitFor(() => expect(scenarioRequests).toHaveLength(1));
+    expect(scenarioRequests[0]).toMatchObject({ datetime_col: "date", numeric_col: "revenue", horizon: 12, assumed_change_pcts: [10, -10] });
+    expect(screen.getByText("Baseline")).toBeInTheDocument();
+    expect(screen.getByText("+10%")).toBeInTheDocument();
+    expect(screen.getByText("-10%")).toBeInTheDocument();
+  });
+
+  it("shows the required percentage change to hit the target as plain arithmetic, not a recommendation", async () => {
+    const scenarioResult = {
+      baseline: forecastResult,
+      outcomes: [{ assumed_change_pct: 5, scenario_forecast: forecastResult.forecast, target_gap: { target_value: 100, cumulative_forecast: 50.4, gap: 49.6, on_track: false, horizon_start: "2026-01-03T00:00:00Z", horizon_end: "2026-01-05T00:00:00Z", note: "x" } }],
+      required_change_pct_to_hit_target: 108.33,
+      assumptions_note: "Each scenario applies a single uniform, user-stated percentage adjustment to the baseline forecast's points. This is a what-if arithmetic exercise, not a prediction that any specific action would cause this change, and not a probability of achieving it.",
+    };
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = String(input);
+      if (path.includes("/profile")) return json(profile);
+      if (path.endsWith("/forecast")) return json(forecastResult);
+      if (path.endsWith("/scenario")) return json(scenarioResult);
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("Exponential Smoothing (ETS)")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Compare scenarios" }));
+
+    await waitFor(() => expect(screen.getByText(/increase of 108.3%/)).toBeInTheDocument());
+    expect(screen.getByText(/arithmetic only, not a recommendation/)).toBeInTheDocument();
+  });
+
   it("shows the error state with a retry control, never an indefinite loading spinner, when the initial load fails", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
     render(<ForecastingWorkspace datasetId="ds_1" onSelectContext={vi.fn()} onOpenWorkflow={vi.fn()} />);

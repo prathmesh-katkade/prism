@@ -1150,3 +1150,8 @@
   .plan-review-footer { flex-wrap:wrap; }
   .plan-review-footer span { flex:1 0 100%; }
 }
+.scenario-panel form { display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:2px; }
+.scenario-panel label { flex:1;min-width:200px;display:grid;gap:5px;color:var(--faint);font:10px var(--mono);letter-spacing:.06em;text-transform:uppercase; }
+.scenario-panel input { padding:7px;background:var(--surface-raised);border:1px solid var(--line);border-radius:3px;color:var(--text);font:12px var(--mono);width:100%; }
+.scenario-table { width:100%;border-collapse:collapse;margin-top:10px;font:12px var(--mono); }
+.scenario-table th,.scenario-table td { padding:7px 9px;border-bottom:1px solid var(--line-soft);text-align:left; }

@@ -1283,6 +1283,41 @@ class ForecastResult(ContractModel):
     target_gap: Optional[ForecastTargetGap] = None
 
 
+class ScenarioRequest(ContractModel):
+    datetime_col: str = Field(min_length=1)
+    numeric_col: str = Field(min_length=1)
+    horizon: int = Field(default=12, ge=1, le=365)
+    target_value: Optional[float] = None
+    # One or more explicit, user-stated percentage adjustments to compare
+    # side by side (e.g. "+5%, +10%, +15%") - never a range the system picks,
+    # never an inferred or model-estimated change.
+    assumed_change_pcts: list[float] = Field(min_length=1, max_length=10)
+
+
+class ScenarioOutcome(ContractModel):
+    assumed_change_pct: float
+    # baseline.forecast's points scaled by (1 + assumed_change_pct/100) -
+    # arithmetic on the already-computed deterministic forecast, never a
+    # separately fitted or re-estimated model.
+    scenario_forecast: list[ForecastPoint]
+    target_gap: Optional[ForecastTargetGap] = None
+
+
+class ScenarioResult(ContractModel):
+    # The unmodified, ordinary forecast for this exact configuration -
+    # "preserve the original analysis when comparing scenarios": every
+    # scenario outcome is a transformation of this, computed once, not a
+    # separate re-fit per scenario.
+    baseline: ForecastResult
+    outcomes: list[ScenarioOutcome]
+    # Pure arithmetic: the single uniform percentage change that would make
+    # the baseline's cumulative forecast exactly equal the stated target -
+    # absent when no target was given. Never a probability, never a claim
+    # that any specific action produces this change.
+    required_change_pct_to_hit_target: Optional[float] = None
+    assumptions_note: str = Field(min_length=1)
+
+
 class DecomposeRequest(ContractModel):
     datetime_col: str = Field(min_length=1)
     numeric_col: str = Field(min_length=1)

@@ -9,6 +9,7 @@ import type {
   ForecastPoint,
   ForecastResult,
   OverviewProfileResponse,
+  ScenarioResult,
 } from "@prism/api-contracts";
 import { apiUrl } from "../config/api";
 import { newestAnalyticalObjectId } from "./analytical-history";
@@ -39,6 +40,10 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
   const [askNote, setAskNote] = useState<string | null>(null);
   const [targetValue, setTargetValue] = useState<string>("");
   const [targetRequested, setTargetRequested] = useState(false);
+  const [scenarioPcts, setScenarioPcts] = useState<string>("+5, +10, -10");
+  const [scenarioResult, setScenarioResult] = useState<ScenarioResult | null>(null);
+  const [scenarioRunning, setScenarioRunning] = useState(false);
+  const [scenarioError, setScenarioError] = useState<string | null>(null);
 
   const load = useCallback(async (id: string) => {
     setState("loading"); setError(null);
@@ -70,6 +75,7 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
     if (!datasetId || !dtCol || !numCol) return;
     setRunning(true); setError(null); setAtlas(null);
     setForecastResult(null); setDecompositionResult(null); setChangepointResult(null);
+    setScenarioResult(null); setScenarioError(null);
     try {
       if (activeMode === "forecast") {
         const parsedTarget = tVal.trim() === "" ? undefined : Number(tVal);
@@ -93,6 +99,26 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
   }, [datasetId, datetimeCol, numericCol, mode, horizon, maxChangepoints, targetValue, onSelectContext]);
 
   useEffect(() => { if (datasetId && datetimeCol && numericCol) void run(); }, [datasetId, datetimeCol, numericCol, mode]);
+
+  // Explicit, user-stated what-ifs on top of the already-computed forecast above - never
+  // a second model fit, never a probability. Parses "+5, +10, -10" style input into plain
+  // numbers; invalid/empty entries are dropped rather than guessed at.
+  const runScenario = useCallback(async () => {
+    if (!datasetId || !datetimeCol || !numericCol) return;
+    const pcts = scenarioPcts.split(",").map((part) => Number(part.trim())).filter((n) => Number.isFinite(n));
+    if (pcts.length === 0) { setScenarioError("Enter at least one percentage, e.g. +5, +10, -10."); return; }
+    setScenarioRunning(true); setScenarioError(null); setScenarioResult(null);
+    try {
+      const parsedTarget = targetValue.trim() === "" ? undefined : Number(targetValue);
+      const response = await fetch(apiUrl(`/api/v1/forecasting/datasets/${datasetId}/scenario`), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ datetime_col: datetimeCol, numeric_col: numericCol, horizon, assumed_change_pcts: pcts, ...(parsedTarget !== undefined && !Number.isNaN(parsedTarget) ? { target_value: parsedTarget } : {}) }),
+      });
+      if (!response.ok) throw new Error((await response.json() as { detail?: string }).detail ?? "These scenarios could not be computed.");
+      setScenarioResult(await response.json() as ScenarioResult);
+    } catch (reason) { setScenarioError(reason instanceof Error ? reason.message : "This request failed."); }
+    finally { setScenarioRunning(false); }
+  }, [datasetId, datetimeCol, numericCol, horizon, targetValue, scenarioPcts]);
 
   // Natural-language entry point: the model only ever proposes *which*
   // columns and horizon to use - setting the same datetimeCol/numericCol/
@@ -178,6 +204,30 @@ export function ForecastingWorkspace({ datasetId, onSelectContext, onOpenWorkflo
           </small>
           <small>{forecastResult.target_gap.note}</small>
         </aside> : null}
+        <section className="stat-evidence scenario-panel" aria-label="Scenarios">
+          <strong>Scenarios</strong>
+          <small>Explicit, user-stated what-ifs applied to the forecast above — not a new model, not a prediction that any action causes the change.</small>
+          <form onSubmit={(event) => { event.preventDefault(); void runScenario(); }}>
+            <label>Assumed changes (%, comma-separated)<input type="text" value={scenarioPcts} onChange={(event) => setScenarioPcts(event.target.value)} placeholder="+5, +10, -10" /></label>
+            <button type="submit" disabled={scenarioRunning}>{scenarioRunning ? "Comparing…" : "Compare scenarios"}</button>
+          </form>
+          {scenarioError ? <p className="quiet-note">{scenarioError}</p> : null}
+          {scenarioResult ? <table className="scenario-table">
+            <thead><tr><th>Scenario</th><th>Cumulative forecast</th>{scenarioResult.outcomes.some((o) => o.target_gap) ? <th>vs. target</th> : null}</tr></thead>
+            <tbody>
+              <tr><td>Baseline</td><td>{scenarioResult.baseline.forecast.reduce((sum, p) => sum + p.value, 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>{scenarioResult.outcomes.some((o) => o.target_gap) ? <td>{scenarioResult.baseline.target_gap ? <span className={`health-pill ${scenarioResult.baseline.target_gap.on_track ? "good" : "risk"}`}>{scenarioResult.baseline.target_gap.on_track ? "On track" : "Short"}</span> : "—"}</td> : null}</tr>
+              {scenarioResult.outcomes.map((outcome) => {
+                const cumulative = outcome.scenario_forecast.reduce((sum, p) => sum + p.value, 0);
+                return <tr key={outcome.assumed_change_pct}>
+                  <td>{outcome.assumed_change_pct >= 0 ? "+" : ""}{outcome.assumed_change_pct}%</td>
+                  <td>{cumulative.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
+                  {scenarioResult.outcomes.some((o) => o.target_gap) ? <td>{outcome.target_gap ? <span className={`health-pill ${outcome.target_gap.on_track ? "good" : "risk"}`}>{outcome.target_gap.on_track ? "On track" : "Short"}</span> : "—"}</td> : null}
+                </tr>;
+              })}
+            </tbody>
+          </table> : null}
+          {scenarioResult?.required_change_pct_to_hit_target !== null && scenarioResult?.required_change_pct_to_hit_target !== undefined ? <small>Reaching the stated target from the baseline would require a uniform {scenarioResult.required_change_pct_to_hit_target >= 0 ? "increase" : "decrease"} of {Math.abs(scenarioResult.required_change_pct_to_hit_target).toFixed(1)}% across the forecast — arithmetic only, not a recommendation.</small> : null}
+        </section>
       </> : mode === "decompose" && decompositionResult ? <>
         <DecompositionChart result={decompositionResult} />
         <p className="clean-preview-summary">{decompositionResult.verdict}</p>

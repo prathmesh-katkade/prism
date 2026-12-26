@@ -298,6 +298,105 @@ def test_forecast_omits_metrics_gracefully_when_history_is_too_short_for_a_holdo
     assert metrics["note"]
 
 
+# --- scenario: explicit assumption-driven what-ifs on top of the preserved baseline ---
+
+
+def test_scenario_preserves_the_original_baseline_forecast_unchanged() -> None:
+    # "preserve the original forecast" - the baseline inside a scenario response must be
+    # byte-identical to calling /forecast directly with the same configuration, not a
+    # separately re-fitted model.
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    direct = client.post(f"/api/v1/forecasting/datasets/{dataset_id}/forecast", json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3}).json()
+    scenario_body = client.post(
+        f"/api/v1/forecasting/datasets/{dataset_id}/scenario",
+        json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "assumed_change_pcts": [5.0]},
+    ).json()
+    assert scenario_body["baseline"]["forecast"] == direct["forecast"]
+    assert scenario_body["baseline"]["model_used"] == direct["model_used"]
+    assert scenario_body["baseline"]["metrics"] == direct["metrics"]
+
+
+def test_scenario_outcomes_scale_the_baseline_forecast_by_the_stated_percentage() -> None:
+    # Pure arithmetic: each outcome's points are the baseline's points times
+    # (1 + pct/100) - never a re-estimated model per scenario.
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    body = client.post(
+        f"/api/v1/forecasting/datasets/{dataset_id}/scenario",
+        json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "assumed_change_pcts": [10.0, -20.0]},
+    ).json()
+    baseline_values = [point["value"] for point in body["baseline"]["forecast"]]
+    assert len(body["outcomes"]) == 2
+
+    up = next(outcome for outcome in body["outcomes"] if outcome["assumed_change_pct"] == 10.0)
+    up_values = [point["value"] for point in up["scenario_forecast"]]
+    assert up_values == pytest.approx([value * 1.10 for value in baseline_values])
+
+    down = next(outcome for outcome in body["outcomes"] if outcome["assumed_change_pct"] == -20.0)
+    down_values = [point["value"] for point in down["scenario_forecast"]]
+    assert down_values == pytest.approx([value * 0.80 for value in baseline_values])
+
+
+def test_scenario_required_change_pct_to_hit_target_is_correct_arithmetic() -> None:
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    target = 100.0
+    body = client.post(
+        f"/api/v1/forecasting/datasets/{dataset_id}/scenario",
+        json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": target, "assumed_change_pcts": [0.0]},
+    ).json()
+    baseline_cumulative = sum(point["value"] for point in body["baseline"]["forecast"])
+    expected_required_pct = (target - baseline_cumulative) / baseline_cumulative * 100
+    assert body["required_change_pct_to_hit_target"] == pytest.approx(expected_required_pct)
+
+    # Applying that exact required percentage to the baseline must land exactly on target.
+    adjusted_cumulative = baseline_cumulative * (1 + body["required_change_pct_to_hit_target"] / 100)
+    assert adjusted_cumulative == pytest.approx(target)
+
+
+def test_scenario_required_change_pct_to_hit_target_is_absent_without_a_target() -> None:
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    body = client.post(
+        f"/api/v1/forecasting/datasets/{dataset_id}/scenario",
+        json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "assumed_change_pcts": [5.0]},
+    ).json()
+    assert body["required_change_pct_to_hit_target"] is None
+    assert body["outcomes"][0]["target_gap"] is None
+
+
+def test_scenario_target_gap_per_outcome_uses_the_scaled_forecast_not_the_baseline() -> None:
+    # The defect this guards against: computing each outcome's target_gap from the
+    # unscaled baseline instead of that outcome's own scenario_forecast.
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    target = 100.0
+    body = client.post(
+        f"/api/v1/forecasting/datasets/{dataset_id}/scenario",
+        json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "target_value": target, "assumed_change_pcts": [50.0]},
+    ).json()
+    outcome = body["outcomes"][0]
+    scenario_cumulative = sum(point["value"] for point in outcome["scenario_forecast"])
+    baseline_cumulative = sum(point["value"] for point in body["baseline"]["forecast"])
+    assert scenario_cumulative != baseline_cumulative  # sanity: the +50% scaling must actually move it
+    assert outcome["target_gap"]["cumulative_forecast"] == pytest.approx(scenario_cumulative)
+    assert outcome["target_gap"]["gap"] == pytest.approx(target - scenario_cumulative)
+
+
+def test_scenario_assumptions_note_states_a_what_if_not_a_causal_or_probability_claim() -> None:
+    client = TestClient(create_app())
+    dataset_id = _dataset(client, FORECAST_CSV)
+    body = client.post(
+        f"/api/v1/forecasting/datasets/{dataset_id}/scenario",
+        json={"datetime_col": "date", "numeric_col": "revenue", "horizon": 3, "assumed_change_pcts": [5.0]},
+    ).json()
+    note = body["assumptions_note"].lower()
+    assert "what-if" in note
+    assert "not a prediction" in note or "not a probability" in note
+    assert "cause" in note or "causal" in note
+
+
 # --- decomposition: parity-tested trend/seasonal strength ---------------------------
 
 

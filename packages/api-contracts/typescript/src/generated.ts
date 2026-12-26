@@ -2280,6 +2280,27 @@ export interface SavedChartCreateRequest {
   source_fingerprint?: string;
 }
 
+export interface ScenarioOutcome {
+  assumed_change_pct: number;
+  scenario_forecast: ForecastPoint[];
+  target_gap?: ForecastTargetGap;
+}
+
+export interface ScenarioRequest {
+  datetime_col: string;
+  numeric_col: string;
+  horizon?: number;
+  target_value?: number;
+  assumed_change_pcts: number[];
+}
+
+export interface ScenarioResult {
+  baseline: ForecastResult;
+  outcomes: ScenarioOutcome[];
+  required_change_pct_to_hit_target?: number;
+  assumptions_note: string;
+}
+
 export interface SqlCapability {
   name: string;
   supported: boolean;
