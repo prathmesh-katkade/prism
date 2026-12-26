@@ -56,3 +56,49 @@ entry when an item's status changes.
   crowd-sourced Kaggle banking dataset (individual-transaction banking data
   also raises the credit-scoring/fraud exclusion risk if not clearly
   aggregate).
+
+## 2026-12-26 (fifth session — Slice 3 landed)
+
+- **Scenario NL support** ("What if sales grew 10%...") was deliberately
+  *not* wired into `workspace-proposals.py` this session — Slice 3 shipped
+  with a manual percentage-input UI only. Given the local Ollama model's
+  already-documented latency (~94ms/token) and the horizon-unit-translation
+  accuracy limit (see `HANDOFF.md`), adding a second schema-constrained NL
+  path before Slice 1's existing one is fully solid seemed like the wrong
+  next bet. Effort if picked up: ~0.5 day (the `kind="forecast"` pattern in
+  `workspace_proposals.py` generalizes directly to `kind="scenario"`).
+- **Two pre-existing backend test failures**, found while running the full
+  suite this session, in modules untouched by Slice 3:
+  `test_atlas_combined_sft_dataset.py::test_combined_sft_dataset_route_includes_synthetic_teacher_end_to_end`
+  (a real cross-split near-duplicate leakage error, not a fixture issue) and
+  `test_phase8c_lineage_traversal.py::test_ancestors_never_cross_into_a_different_fingerprint_sharing_the_same_revision_number`
+  (`ValueError: Analytical object 'fp_child' is already registered.`). Both
+  reproduce even run completely alone, confirming they are not new/caused by
+  this session (nothing in `durable_registry.py`, `atlas_combined_sft_dataset.py`,
+  `atlas_foundry_routes.py`, or `lineage.py` was touched). Not investigated
+  further — out of this session's bounded scope — but worth a dedicated look
+  before any Atlas-dataset or lineage-traversal work (Slice 4) relies on
+  either path.
+- **One confirmed-flaky CI job**, not a regression: `phase-1-web` failed once
+  at this session's push (`591263e`) on
+  `clean-workspace.test.tsx > never overwrites one dataset's stored Atlas
+  conversation with another's when switching between them` — leftover
+  localStorage entries from other tests in the same file leaked in
+  (`localStorage` is never cleared in the shared `apps/web/src/test/setup.ts`
+  global `afterEach`, only per-file where each file remembers to do it).
+  Reran clean on the identical SHA (`gh run rerun <id> --failed`) — passed.
+  Reproduced locally 7× (isolated + full-file + full-suite) with zero
+  failures, consistent with CI-only worker/order sensitivity. A real fix
+  (a global `localStorage.clear()` in `setup.ts`'s `afterEach`) would remove
+  this class of flake outright — small, not attempted this session since it
+  touches shared test infrastructure outside Slice 3's bounds.
+- **Stray local build artifact**, not committed, not CI-visible: a doubled
+  path `apps/desktop-shell/src-tauri/apps/desktop-shell/src-tauri/target-*`
+  (Rust `.fingerprint`/`target` output nested one extra `apps/desktop-shell/
+  src-tauri/` level deep) was found untracked in the worktree at the start of
+  this session — predates this session's work, harmless for git/CI (not
+  matched by `.gitignore`'s literal `target/` pattern because of the extra
+  nesting, but never staged), only noticed because it broke a local
+  `eslint apps packages` run until excluded with `--ignore-pattern`. Safe to
+  delete whenever convenient; left untouched this session since cleaning it
+  up wasn't asked for and it isn't blocking anything real.
