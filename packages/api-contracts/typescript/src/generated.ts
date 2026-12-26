@@ -1623,6 +1623,13 @@ export interface ForecastMetrics {
   mape?: number;
   holdout_points?: number;
   note?: string;
+  naive_method?: string;
+  naive_mae?: number;
+  naive_rmse?: number;
+  naive_mape?: number;
+  beats_naive?: boolean;
+  holdout_start?: string;
+  holdout_end?: string;
 }
 
 export interface ForecastPoint {
@@ -1634,6 +1641,7 @@ export interface ForecastRequest {
   datetime_col: string;
   numeric_col: string;
   horizon?: number;
+  target_value?: number;
 }
 
 export interface ForecastResult {
@@ -1649,6 +1657,25 @@ export interface ForecastResult {
   caveat: string;
   warnings?: string[];
   provenance: OverviewProvenance;
+  trend_seasonality?: ForecastTrendSeasonality;
+  target_gap?: ForecastTargetGap;
+}
+
+export interface ForecastTargetGap {
+  target_value: number;
+  cumulative_forecast: number;
+  gap: number;
+  on_track: boolean;
+  horizon_start: string;
+  horizon_end: string;
+  note: string;
+}
+
+export interface ForecastTrendSeasonality {
+  seasonal_period: number;
+  trend_strength: number;
+  seasonal_strength: number;
+  verdict: string;
 }
 
 export interface FreshnessAssessment {
@@ -2253,6 +2280,27 @@ export interface SavedChartCreateRequest {
   source_fingerprint?: string;
 }
 
+export interface ScenarioOutcome {
+  assumed_change_pct: number;
+  scenario_forecast: ForecastPoint[];
+  target_gap?: ForecastTargetGap;
+}
+
+export interface ScenarioRequest {
+  datetime_col: string;
+  numeric_col: string;
+  horizon?: number;
+  target_value?: number;
+  assumed_change_pcts: number[];
+}
+
+export interface ScenarioResult {
+  baseline: ForecastResult;
+  outcomes: ScenarioOutcome[];
+  required_change_pct_to_hit_target?: number;
+  assumptions_note: string;
+}
+
 export interface SqlCapability {
   name: string;
   supported: boolean;
@@ -2543,7 +2591,7 @@ export interface WorkspaceProposalHistoryEntry {
 }
 
 export interface WorkspaceProposalRequest {
-  kind: "clean" | "chart" | "sql";
+  kind: "clean" | "chart" | "sql" | "forecast";
   dataset_id: string;
   intent: string;
   expected_revision?: number;
@@ -2554,7 +2602,7 @@ export interface WorkspaceProposalRequest {
 }
 
 export interface WorkspaceProposalResponse {
-  kind: "clean" | "chart" | "sql";
+  kind: "clean" | "chart" | "sql" | "forecast";
   provider: "ollama" | "unavailable";
   model?: string;
   explanation: string;
@@ -2565,6 +2613,9 @@ export interface WorkspaceProposalResponse {
   chart_spec?: VisualizationSpec;
   chart_preview?: VisualizationDataResponse;
   sql_draft?: string;
+  forecast_request?: ForecastRequest;
+  forecast_result?: ForecastResult;
+  target_requested_without_a_value?: boolean;
 }
 
 export interface ApiTransport {

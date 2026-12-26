@@ -4,10 +4,12 @@ import pandas as pd
 from prism_overview_analytics import (
     build_overview,
     detect_column_types,
+    detect_pii_present,
     get_data_quality_report,
     get_health_breakdown,
     profile_all_columns,
 )
+from prism_overview_analytics import service as overview_service
 
 from modules import data_engine, pii_detector, profiling
 
@@ -52,3 +54,28 @@ def test_empty_and_low_signal_frames_preserve_legacy_failure_free_behavior() -> 
 
     assert types == data_engine.detect_column_types(frame)
     assert build_overview(frame)["correlations"] == []
+
+
+def test_datetime_and_pii_detection_sample_large_columns_without_changing_the_answer(monkeypatch) -> None:
+    # _looks_like_datetime and detect_pii_present both classify a column from
+    # a majority match rate over its values, not from any single value, so
+    # they sample a bounded number of values instead of scanning every row --
+    # measured at ~50-60s per full-column pass on a real 3M-row text column,
+    # vs under a second sampled, with identical classifications. Patch the
+    # sample size down instead of building a real multi-thousand-row frame
+    # here: this still forces every column below through the "more rows than
+    # the sample size" branch, which is the only branch this change adds.
+    monkeypatch.setattr(overview_service, "_TYPE_DETECTION_SAMPLE_SIZE", 3)
+    frame = pd.DataFrame(
+        {
+            "company": [f"Example Corp {i}" for i in range(20)],
+            "signed_up": [f"2026-01-{(i % 28) + 1:02d}" for i in range(20)],
+            "email": [f"person{i}@example.com" for i in range(20)],
+        }
+    )
+
+    types = detect_column_types(frame)
+
+    assert types["company"] != "datetime"
+    assert types["signed_up"] == "datetime"
+    assert detect_pii_present(frame, {"email": "text"}) is True
